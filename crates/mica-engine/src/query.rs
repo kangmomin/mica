@@ -1432,7 +1432,12 @@ impl<V: Vfs> Evaluator<'_, V> {
         outer: &[Scope<'_>],
         inserting: bool,
     ) -> Result<bool> {
-        if keys.is_empty() || q.from.len() != 1 || (q.where_clause.is_some() && !inserting) {
+        // sqlite3.c:165517-165519: no scan satisfies more than 63 ORDER BY terms.
+        if keys.is_empty()
+            || keys.len() > 63
+            || q.from.len() != 1
+            || (q.where_clause.is_some() && !inserting)
+        {
             return Ok(false);
         }
         let item = &q.from[0];
@@ -1443,18 +1448,21 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(false);
         };
         let scopes = scopes_with(&input.fields, &[], outer);
-        // Leading keys that name a column of the table; a later key that does not ends the list.
-        let mut columns = Vec::new();
-        let mut nulls_in_order = true;
-        for key in keys {
-            let expr = match &key.expr {
-                OrderExpr::Expr(e) => e.clone(),
+        let exprs = keys
+            .iter()
+            .map(|key| match &key.expr {
+                OrderExpr::Expr(e) => Ok(e.clone()),
                 OrderExpr::Output(i) => projection_expr(
                     projections.get(*i).ok_or_else(crate::corrupt)?,
                     &input.fields,
-                )?,
-            };
-            let ExprKind::Identifier(names) = &strip_collate(&expr).kind else {
+                ),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Leading keys that name a column of the table; a later key that does not ends the list.
+        let mut columns = Vec::new();
+        let mut nulls_in_order = true;
+        for (key, expr) in keys.iter().zip(&exprs) {
+            let ExprKind::Identifier(names) = &strip_collate(expr).kind else {
                 break;
             };
             let Some((0, column)) = bind::resolve(names, &scopes)? else {
@@ -1466,18 +1474,28 @@ impl<V: Vfs> Evaluator<'_, V> {
             columns.push(column);
         }
         let rowid = |c: &usize| table.rowid_alias == Some(*c) || *c == table.columns.len();
-        // wherePathSatisfiesOrderBy: the rowid is unique and never NULL, so a leading rowid key
-        // orders the rows completely, whatever follows it and whatever its collation or NULLS
-        // clause (O2: SCAN t for ORDER BY id COLLATE NOCASE, id NULLS LAST, id DESC, v).
         if !inserting
             && self.read_only
             && !matches!(item.indexed, Some(Indexed::By(_)))
             && columns.first().is_some_and(rowid)
         {
+            // wherePathSatisfiesOrderBy, sqlite3.c:165756-165768: the rowid is unique and never
+            // NULL, whatever its collation or NULLS clause, so a later term is satisfied when it
+            // refers to the table (sqlite3WhereExprUsage, subqueries included) or is constant
+            // (sqlite3ExprIsConstant); any other term leaves the whole ORDER BY to the sorter.
+            // The scan keeps the rowid term's direction either way (the path's revMask).
             if let Some(l) = input.loops.first_mut() {
                 l.order = Some(ScanOrder::Rowid {
                     reverse: keys[0].descending,
                 });
+            }
+            let origins = vec![1; input.fields.len()];
+            for expr in &exprs[1..] {
+                if self.expr_dependencies(expr, &scopes, 0, &origins)? == 0
+                    && !constant_term(expr, &scopes)?
+                {
+                    return Ok(false);
+                }
             }
             return Ok(true);
         }
@@ -2738,6 +2756,47 @@ enum ScanOrder {
         index: Box<catalog::Index>,
         reverse: bool,
     },
+}
+/// sqlite3ExprIsConstant (exprNodeIsConstant, sqlite3.c:110693-110770): no column of any query,
+/// no subquery, no RAISE, and functions only when deterministic (EP_ConstFunc).
+fn constant_term(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if bind::constant_false(e) {
+            continue;
+        }
+        match &e.kind {
+            ExprKind::Identifier(_) => return Ok(false),
+            ExprKind::BooleanName { name, .. } => {
+                if bind::resolve(std::slice::from_ref(name), scopes)?.is_some() {
+                    return Ok(false);
+                }
+            }
+            ExprKind::Exists(_)
+            | ExprKind::Subquery(_)
+            | ExprKind::Raise { .. }
+            | ExprKind::In {
+                set: InSet::Select(_) | InSet::Table(_),
+                ..
+            } => return Ok(false),
+            ExprKind::Function(f) => {
+                let constant = f.filter.is_none()
+                    && f.order_by.is_empty()
+                    && mica_types::functions::lookup(&f.name.value, f.args.len()).is_ok_and(
+                        |info| {
+                            info.deterministic
+                                && info.evaluation != mica_types::functions::Evaluation::Aggregate
+                        },
+                    );
+                if !constant {
+                    return Ok(false);
+                }
+            }
+            _ => {}
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(true)
 }
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];

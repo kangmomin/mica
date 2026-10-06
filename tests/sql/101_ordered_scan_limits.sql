@@ -30,6 +30,24 @@ SELECT id FROM t ORDER BY id, abs(a) LIMIT 7;
 SELECT id FROM t ORDER BY id DESC, abs(a);
 SELECT id FROM t ORDER BY rowid, abs(a) COLLATE NOCASE DESC LIMIT 7;
 SELECT id FROM t ORDER BY abs(a), id LIMIT 7;
+-- A later term is satisfied only when it refers to the table or is constant; otherwise the
+-- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction.
+SELECT id FROM t ORDER BY id, abs(-9223372036854775808);
+SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808));
+SELECT id FROM t ORDER BY id, (SELECT abs(t.a));
+SELECT id FROM t ORDER BY id, changes() + abs(-9223372036854775808);
+SELECT id FROM t ORDER BY id, coalesce(NULL, abs(-9223372036854775808)), 'x' COLLATE NOCASE;
+SELECT id FROM t ORDER BY id, a IN (SELECT abs(-9223372036854775808));
+SELECT id, abs(a) AS x FROM t ORDER BY id DESC, x + 1;
+SELECT id, k FROM t ORDER BY id DESC, (SELECT 0);
+CREATE TABLE d(id INTEGER PRIMARY KEY, v);
+INSERT INTO d VALUES(1,1),(2,2),(3,1.0);
+SELECT DISTINCT v FROM d ORDER BY id DESC;
+SELECT DISTINCT v FROM d ORDER BY id DESC, (SELECT 0);
+-- No scan satisfies more than 63 terms.
+SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC;
+SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, id DESC;
+SELECT id, abs(a) FROM t ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, abs(a) LIMIT 2;
 -- Index order: ties come in rowid order, reversed by a descending scan.
 SELECT id, k FROM t ORDER BY k LIMIT 4;
 SELECT id, k FROM t ORDER BY k DESC LIMIT 4;
