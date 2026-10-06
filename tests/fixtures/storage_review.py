@@ -198,6 +198,110 @@ def misordered_index(mica, directory):
     print("misordered index: entry seeks fail and succeed as in SQLite; statement rollback passed")
 
 
+UPDATE_SCHEMA = """
+CREATE TABLE t(id INTEGER PRIMARY KEY, u, n NUMERIC, r REAL, i INTEGER, x TEXT,
+               c TEXT COLLATE NOCASE, d TEXT COLLATE RTRIM, e, f, g);
+CREATE INDEX iu ON t(u);
+CREATE INDEX inum ON t(n);
+CREATE INDEX ir ON t(r);
+CREATE INDEX ii ON t(i);
+CREATE INDEX ix ON t(x);
+CREATE INDEX ic ON t(c);
+CREATE INDEX idr ON t(d);
+CREATE INDEX ie ON t(abs(e), e);
+CREATE INDEX ipart ON t(e) WHERE e > 0;
+CREATE INDEX im ON t(u, n DESC);
+CREATE UNIQUE INDEX iuq ON t(g);
+INSERT INTO t VALUES(1, 1, 1, 1, 1, 'a', 'Key', 'a', 1, 0, 5),
+                    (2, 2, 2.5, 2.5, 2, 'b', 'key2', 'b', -2, 0, 6),
+                    (3, 'w', '3', 3, 3, 'c', 'kEy3', 'c ', 3.0, 0, 7.5);
+CREATE TABLE log(n INTEGER PRIMARY KEY, v);
+CREATE TRIGGER tr AFTER UPDATE OF f ON t WHEN NEW.id = 1 AND NEW.f = 9 BEGIN
+  UPDATE t SET u = u + 0.0, e = e * 1.0 WHERE id = 2;
+  INSERT INTO log(v) VALUES(NEW.id);
+END;
+"""
+
+# Covering reads of every index: O2 takes the values from the index records, so a skipped
+# rewrite that left an old representation (INTEGER 1 for REAL 1.0, 'Key' for 'KEY' under NOCASE,
+# 'a' for 'a  ' under RTRIM) shows here; Mica's own INDEXED BY reads take the values from the
+# table and its integrity_check compares 1 and 1.0 as equal. (0.0 and -0.0 are not visible to
+# SQL in SQLite; the engine test update_index_entries.rs checks their bits.)
+UPDATE_READS = [
+    ("iu", "SELECT u, typeof(u), quote(u), hex(u), rowid FROM t INDEXED BY iu ORDER BY u, rowid"),
+    ("inum", "SELECT n, typeof(n), quote(n), hex(n), rowid FROM t INDEXED BY inum ORDER BY n, rowid"),
+    ("ir", "SELECT r, typeof(r), quote(r), hex(r), rowid FROM t INDEXED BY ir ORDER BY r, rowid"),
+    ("ii", "SELECT i, typeof(i), quote(i), hex(i), rowid FROM t INDEXED BY ii ORDER BY i, rowid"),
+    ("ix", "SELECT x, typeof(x), quote(x), hex(x), rowid FROM t INDEXED BY ix ORDER BY x, rowid"),
+    ("ic", "SELECT c, typeof(c), hex(c), rowid FROM t INDEXED BY ic ORDER BY c, rowid"),
+    ("idr", "SELECT d, typeof(d), hex(d), rowid FROM t INDEXED BY idr ORDER BY d, rowid"),
+    ("ie", "SELECT abs(e), typeof(abs(e)), quote(abs(e)), e, typeof(e), quote(e), rowid "
+           "FROM t INDEXED BY ie ORDER BY abs(e), e, rowid"),
+    ("ipart", "SELECT e, typeof(e), quote(e), rowid FROM t INDEXED BY ipart WHERE e > 0 ORDER BY e, rowid"),
+    ("im", "SELECT u, typeof(u), quote(u), n, typeof(n), quote(n), rowid FROM t INDEXED BY im "
+           "ORDER BY u, n DESC, rowid"),
+    ("iuq", "SELECT g, typeof(g), quote(g), rowid FROM t INDEXED BY iuq ORDER BY g"),
+]
+UPDATE_TABLE = ("SELECT id, quote(u), quote(n), quote(r), quote(i), quote(x), hex(c), hex(d), quote(e), "
+                "quote(f), quote(g) FROM t NOT INDEXED ORDER BY id; SELECT * FROM log;")
+UPDATE_STEPS = [
+    "UPDATE t SET f = f + 1;",                        # no index column changes
+    "UPDATE t SET u = 1.0, g = 5.0 WHERE id = 1;",    # INTEGER -> REAL, equal values
+    "UPDATE t SET u = 1 WHERE id = 1;",               # REAL -> INTEGER
+    "UPDATE t SET n = 1.0, r = 1, i = 1.0, x = 1 WHERE id = 1;",  # affinity keeps the stored form
+    "UPDATE t SET n = '2.5', r = '2.5', x = 2 WHERE id = 2;",
+    "UPDATE t SET c = 'KEY', d = 'a  ' WHERE id = 1;",  # equal under NOCASE / RTRIM, other bytes
+    "UPDATE t SET d = 'c' WHERE id = 3;",
+    "UPDATE t SET e = 3 WHERE id = 3;",               # REAL 3.0 -> INTEGER 3 (expression and partial)
+    "UPDATE t SET e = -1 WHERE id = 1;",              # abs(e) equal, e changes; leaves the partial index
+    "UPDATE t SET e = 1.0 WHERE id = 1;",             # enters the partial index
+    "UPDATE t SET f = 9 WHERE id IN (1, 2);",         # the trigger rewrites row 2 before it is updated
+    "UPDATE t SET u = u, n = n, r = r, i = i, x = x, c = c, d = d, e = e, g = g;",
+]
+
+
+def update_index_entries(mica, directory):
+    """UPDATE rewrites exactly the index entries whose stored form changes (P2): after each
+    statement O2 reads the indexes of the database Mica updated, through covering scans, and
+    must see what it sees in the database it updated itself."""
+    base = directory / "update.db"
+    ok(O2, base, UPDATE_SCHEMA)
+    for name, query in UPDATE_READS:
+        plan = ok(O2, base, "EXPLAIN QUERY PLAN " + query + ";")
+        assert f"USING COVERING INDEX {name}" in plan, (name, plan)
+    actual, expected = directory / "m.db", directory / "o.db"
+    for path in [actual, expected]:
+        shutil.copyfile(base, path)
+    reads = "".join(query + ";\n" for _, query in UPDATE_READS) + "PRAGMA integrity_check;"
+    for step in UPDATE_STEPS:
+        ok(mica, actual, step)
+        ok(O2, expected, step)
+        assert ok(O2, actual, reads) == ok(O2, expected, reads), step
+        assert ok(mica, actual, UPDATE_TABLE) == ok(O2, expected, UPDATE_TABLE), step
+    # Negative control: an implementation that skipped the INTEGER -> REAL rewrite would leave the
+    # old index record. Restore the iu leaf to its bytes from before Mica's UPDATE: O2's covering
+    # read must now differ, while integrity_check (numeric comparison) still passes.
+    stale = directory / "stale.db"
+    shutil.copyfile(base, stale)
+    shutil.copyfile(base, expected)
+    page_size = int(ok(O2, base, "PRAGMA page_size;"))
+    root = int(ok(O2, base, "SELECT rootpage FROM sqlite_schema WHERE name='iu';"))
+    span = slice((root - 1) * page_size, root * page_size)
+    before = bytes(stale.read_bytes()[span])
+    assert before[0] == 10, "iu must be a single leaf page"
+    step = UPDATE_STEPS[1]
+    ok(mica, stale, step)
+    ok(O2, expected, step)
+    image = bytearray(stale.read_bytes())
+    image[span] = before
+    stale.write_bytes(image)
+    covering = UPDATE_READS[0][1] + ";"
+    assert ok(O2, stale, covering) != ok(O2, expected, covering), "stale entry not detected"
+    assert ok(O2, stale, "PRAGMA integrity_check;") == "ok\n"
+    print("update index entries: O2 covering reads of every index match after each UPDATE; "
+          "a stale entry is detected")
+
+
 def statistics(mica, directory):
     base = directory / "statistics.db"
     ok(O2, base, """
@@ -476,7 +580,7 @@ def recovery_partial_page(mica, directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mica", type=Path, required=True)
-    parser.add_argument("case", choices=["short-records", "missing-index", "misordered-index", "statistics", "shell-quote",
+    parser.add_argument("case", choices=["short-records", "missing-index", "misordered-index", "update-index-entries", "statistics", "shell-quote",
                                            "recovery-page-size", "recovery-short-sector", "recovery-empty-super",
                                            "recovery-non-hot", "recovery-non-utf8-super", "recovery-delete-super",
                                            "recovery-partial-page"])
@@ -485,7 +589,7 @@ def main():
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="storage-review-", dir=temporary) as work:
         {"short-records": short_records, "missing-index": missing_index,
-         "misordered-index": misordered_index,
+         "misordered-index": misordered_index, "update-index-entries": update_index_entries,
          "statistics": statistics, "shell-quote": shell_quote,
          "recovery-page-size": recovery_page_size,
          "recovery-short-sector": recovery_short_sector,

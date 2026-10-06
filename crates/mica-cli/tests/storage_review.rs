@@ -15,6 +15,11 @@ fn misordered_index_entries_match_sqlite() {
 }
 
 #[test]
+fn update_index_entries_match_sqlite() {
+    fixture("update-index-entries");
+}
+
+#[test]
 fn drop_clears_statistics_atomically() {
     fixture("statistics");
 }
