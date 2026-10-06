@@ -359,8 +359,12 @@ impl<V: Vfs> Evaluator<'_, V> {
             if !self.constraints(&table, &mut row, Some(old_id), self.trigger_conflict)? {
                 continue;
             }
-            self.delete_row(&table, old_id)?;
-            self.write_row(&table, rowid, &row)?;
+            if rowid == old_id {
+                self.rewrite_row(&table, rowid, &row)?;
+            } else {
+                self.delete_row(&table, old_id)?;
+                self.write_row(&table, rowid, &row)?;
+            }
             self.change_count = self.change_count.saturating_add(1);
             self.fire_triggers(
                 &table,
@@ -769,7 +773,8 @@ impl<V: Vfs> Evaluator<'_, V> {
         self.sql = sql;
         result
     }
-    pub(crate) fn write_row(&mut self, t: &Table, rowid: i64, row: &[Value]) -> Result<()> {
+    /// The table record of `row` (the rowid alias stored as NULL).
+    fn encode_row(&mut self, t: &Table, row: &[Value]) -> Result<Vec<u8>> {
         let mut stored = row
             .get(..t.columns.len())
             .ok_or_else(crate::corrupt)?
@@ -784,6 +789,10 @@ impl<V: Vfs> Evaluator<'_, V> {
             .try_reserve_exact(size)
             .map_err(|_| Error::new(ResultCode::NoMem, "out of memory"))?;
         record::encode(&stored, format, &mut bytes);
+        Ok(bytes)
+    }
+    pub(crate) fn write_row(&mut self, t: &Table, rowid: i64, row: &[Value]) -> Result<()> {
+        let bytes = self.encode_row(t, row)?;
         let mut c = self.state.database(t.schema).table_cursor(t.root)?;
         self.state
             .database(t.schema)
@@ -797,6 +806,70 @@ impl<V: Vfs> Evaluator<'_, V> {
                 self.state
                     .database(t.schema)
                     .index_insert(&mut cursor, &key, rowid)?;
+            }
+        }
+        Ok(())
+    }
+    /// `delete_row` + `write_row` for an UPDATE that keeps the rowid, except that an index entry
+    /// that stays identical — the same key values bit for bit (`Value`'s structural equality)
+    /// and the same partial-index membership — is left in place, so an UPDATE of unindexed
+    /// columns rewrites no index (SQLite skips the indexes on unassigned columns,
+    /// sqlite3.c:152574-152596). What `delete_row` + `write_row` evaluate is evaluated in the
+    /// same order (old keys, new record size, new keys), all before the first write; any error
+    /// rolls the statement back (statement.rs), so writes made before it were never visible.
+    pub(crate) fn rewrite_row(&mut self, t: &Table, rowid: i64, row: &[Value]) -> Result<()> {
+        let mut c = self.state.database(t.schema).table_cursor(t.root)?;
+        if !self
+            .state
+            .database(t.schema)
+            .seek_rowid(&mut c, rowid, SeekOp::Eq)?
+        {
+            return self.write_row(t, rowid, row);
+        }
+        let mut bytes = Vec::new();
+        self.state.database(t.schema).payload(&mut c, &mut bytes)?;
+        let old = t.record_values(rowid, catalog::decode_record(&bytes)?)?;
+        let indexes = self.state.schema(t.schema).indexes(&t.name);
+        let mut old_keys = Vec::new();
+        for index in &indexes {
+            old_keys.push(self.index_key(t, index, &old)?);
+        }
+        let record = self.encode_row(t, row)?;
+        let mut new_keys = Vec::new();
+        for index in &indexes {
+            new_keys.push(self.index_key(t, index, row)?);
+        }
+        for ((index, old), new) in indexes.iter().zip(&old_keys).zip(&new_keys) {
+            if let Some(key) = old.as_ref().filter(|_| old != new) {
+                let mut cur = self
+                    .state
+                    .database(t.schema)
+                    .index_cursor(index.root, &index.spec)?;
+                // As in delete_row: a missing entry is CORRUPT (OP_IdxDelete, sqlite3.c:99084).
+                if !self
+                    .state
+                    .database(t.schema)
+                    .seek_index_entry(&mut cur, key, rowid)?
+                {
+                    return Err(crate::corrupt());
+                }
+                self.state.database(t.schema).delete(&mut cur)?;
+            }
+        }
+        self.state.database(t.schema).delete(&mut c)?;
+        let mut c = self.state.database(t.schema).table_cursor(t.root)?;
+        self.state
+            .database(t.schema)
+            .table_insert(&mut c, rowid, &record)?;
+        for ((index, old), new) in indexes.iter().zip(&old_keys).zip(&new_keys) {
+            if let Some(key) = new.as_ref().filter(|_| old != new) {
+                let mut cursor = self
+                    .state
+                    .database(t.schema)
+                    .index_cursor(index.root, &index.spec)?;
+                self.state
+                    .database(t.schema)
+                    .index_insert(&mut cursor, key, rowid)?;
             }
         }
         Ok(())
