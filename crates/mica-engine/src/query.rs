@@ -210,9 +210,24 @@ enum OrderingUse {
     Scan,
     /// The plan from before ordered scans (`ScanPlan::Cached`).
     Legacy,
+    /// Whether `Scan` would be certain, without reading rows (ORDER BY alias binding).
+    Probe,
 }
 
 /// What a single-table scan contributes to the ORDER BY (`ordering_source`).
+/// How `order_keys` binds a bare name: a compound's result columns, or one SELECT's result
+/// names, the first match (as before ordered scans) or an AS alias first (resolveAsName,
+/// sqlite3.c:107513-107534) where the ordered scan is certain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyBinding {
+    Compound,
+    FirstMatch,
+    AliasFirst,
+}
+
+/// Rows a scan read ahead, in the order a loop replays them (`JoinLoop::cache`).
+type CachedRows = Rc<Vec<Vec<Value>>>;
+
 enum ScanPlan {
     /// The sorter orders rows read in table order.
     Unordered,
@@ -744,23 +759,18 @@ impl<V: Vfs> Evaluator<'_, V> {
                     value
                 };
                 let count = integer_limit(value)?;
-                // computeLimitRegisters, sqlite3.c:144222-144243: a zero LIMIT ends the query
-                // before OFFSET is evaluated. multiSelect runs the arms of a compound with a UNION,
-                // INTERSECT or EXCEPT operator and no ORDER BY before it computes the limit
-                // (144749-144792, 144830-144864); Mica runs no arm for a zero LIMIT
-                // (`window.full()` below), so such a compound evaluates OFFSET as before ordered
-                // scans.
-                let offset = if count == 0 && (simple || union_all || ordered) {
-                    0
-                } else {
-                    limit
-                        .offset
-                        .as_ref()
-                        .map(|e| self.expr(e, &[], None).and_then(integer_limit))
-                        .transpose()?
-                        .unwrap_or(0)
-                        .max(0)
-                };
+                // computeLimitRegisters (sqlite3.c:144222-144243) skips OFFSET after a zero LIMIT,
+                // but SQLite may run parts of the query before it computes the limit (a
+                // self-joined view's materialization, 148759-148791 and 149456-149462; the arms of
+                // a compound whose ORDER BY a trigger step drops, 149039-149058, 144749-144792),
+                // which Mica does not (U10). So OFFSET is evaluated as before ordered scans.
+                let offset = limit
+                    .offset
+                    .as_ref()
+                    .map(|e| self.expr(e, &[], None).and_then(integer_limit))
+                    .transpose()?
+                    .unwrap_or(0)
+                    .max(0);
                 window.offset = usize::try_from(offset).unwrap_or(usize::MAX);
                 if count >= 0 {
                     let n = usize::try_from(count).unwrap_or(usize::MAX);
@@ -958,7 +968,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             } else {
                 &result.fields
             };
-            let keys = self.order_keys(&order, fields, &[], &[], outer, true)?;
+            let keys = self.order_keys(&order, fields, &[], &[], outer, KeyBinding::Compound)?;
             if !describe {
                 let mut output = Vec::new();
                 for row in result.rows {
@@ -1164,14 +1174,63 @@ impl<V: Vfs> Evaluator<'_, V> {
         {
             having_to_where(e, &group_by, &scopes, &mut predicate)?;
         }
-        let keys = self.order_keys(
+        // An ordered scan needs a read-only statement's own SELECT, no grouping and no DISTINCT
+        // (which of two equal rows DISTINCT keeps depends on the scan order).
+        let mut found = Vec::new();
+        for p in &projections {
+            if let Projection::Expr(e) = p {
+                bind::aggregates(e, &mut found)?;
+            }
+        }
+        if sort {
+            for t in order {
+                bind::aggregates(&t.expr, &mut found)?;
+            }
+        }
+        let scan_usage = ordered_scans
+            && self.read_only
+            && !q.distinct
+            && group_by.is_empty()
+            && found.is_empty();
+        let mut keys = self.order_keys(
             if sort { order } else { &[] },
             &fields,
             &projections,
             &input.fields,
             &scopes,
-            false,
+            if scan_usage {
+                KeyBinding::AliasFirst
+            } else {
+                KeyBinding::FirstMatch
+            },
         )?;
+        // ORDER BY binds a result alias first (resolveAsName) only where the ordered scan is
+        // certain; any other query binds the first matching name as before ordered scans, so its
+        // sort keys, cached index and DISTINCT rows stay those of the previous plan.
+        if scan_usage
+            && insert.is_none()
+            && !matches!(
+                self.ordering_source(
+                    q,
+                    &keys,
+                    &projections,
+                    &input.fields,
+                    outer,
+                    OrderingUse::Probe,
+                )?
+                .0,
+                ScanPlan::Ordered(Some(_))
+            )
+        {
+            keys = self.order_keys(
+                if sort { order } else { &[] },
+                &fields,
+                &projections,
+                &input.fields,
+                &scopes,
+                KeyBinding::FirstMatch,
+            )?;
+        }
         let mut aggregate_exprs = Vec::new();
         for p in &projections {
             if let Projection::Expr(e) = p {
@@ -1219,12 +1278,21 @@ impl<V: Vfs> Evaluator<'_, V> {
         } else {
             let usage = if insert.is_some() {
                 OrderingUse::Insert
-            } else if ordered_scans && self.read_only {
+            } else if scan_usage {
                 OrderingUse::Scan
             } else {
                 OrderingUse::Legacy
             };
-            self.ordering_source(q, &keys, &projections, &mut input, outer, usage)?
+            {
+                let (plan, cache) =
+                    self.ordering_source(q, &keys, &projections, &input.fields, outer, usage)?;
+                if let Some(rows) = cache
+                    && let Some(l) = input.loops.first_mut()
+                {
+                    l.cache = Some(rows);
+                }
+                plan
+            }
         };
         let cached = matches!(plan, ScanPlan::Cached);
         let (ordered_scan, order_scan) = match plan {
@@ -1523,15 +1591,20 @@ impl<V: Vfs> Evaluator<'_, V> {
         q: &SelectQuery,
         keys: &[OrderKey],
         projections: &[Projection],
-        input: &mut JoinPlan,
+        fields: &[Field],
         outer: &[Scope<'_>],
         mut usage: OrderingUse,
-    ) -> Result<ScanPlan> {
+    ) -> Result<(ScanPlan, Option<CachedRows>)> {
+        // A probe asks whether the ordered scan is certain, without reading any rows.
+        let probe = usage == OrderingUse::Probe;
+        if probe {
+            usage = OrderingUse::Scan;
+        }
         if keys.is_empty()
             || q.from.len() != 1
             || (q.where_clause.is_some() && usage != OrderingUse::Insert)
         {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         }
         // sqlite3.c:165517-165519: no scan satisfies more than 63 ORDER BY terms, but SQLite may
         // still read an index before sorting, so such a query keeps the plan from before
@@ -1541,15 +1614,15 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         let item = &q.from[0];
         let TableSource::Table(name) = &item.source else {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         };
         let Some(table) = self.lookup_table(name)? else {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         };
-        let scopes = scopes_with(&input.fields, &[], outer);
+        let scopes = scopes_with(fields, &[], outer);
         let exprs = keys
             .iter()
-            .map(|key| key_expr(key, projections, &input.fields))
+            .map(|key| key_expr(key, projections, fields))
             .collect::<Result<Vec<_>>>()?;
         // In SQLite a TRUE or FALSE in an ORDER BY term is an identifier first: a result alias
         // (resolveAsName, sqlite3.c:107513-107534; lookupName, 106761-106797) or a column before
@@ -1625,32 +1698,35 @@ impl<V: Vfs> Evaluator<'_, V> {
                 if !references_source(expr, &scopes)?
                     && !crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
                 {
-                    return Ok(ScanPlan::Unordered);
+                    return Ok((ScanPlan::Unordered, None));
                 }
             }
-            return Ok(ScanPlan::Ordered(Some(ScanOrder::Rowid {
-                reverse: keys[0].descending,
-            })));
+            return Ok((
+                ScanPlan::Ordered(Some(ScanOrder::Rowid {
+                    reverse: keys[0].descending,
+                })),
+                None,
+            ));
         }
         if columns.len() != keys.len() || !nulls_in_order {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         }
         if usage == OrderingUse::Insert
             && !matches!(item.indexed, Some(Indexed::By(_)))
             && columns.len() == 1
             && columns.first().is_some_and(rowid)
         {
+            if probe {
+                return Ok((ScanPlan::Cached, None));
+            }
             let mut rows = self.table_rows(&table)?;
             if keys.first().is_some_and(|k| k.descending) {
                 rows.reverse();
             }
-            if let Some(l) = input.loops.first_mut() {
-                l.cache = Some(Rc::new(rows));
-            }
-            return Ok(ScanPlan::Ordered(None));
+            return Ok((ScanPlan::Ordered(None), Some(Rc::new(rows))));
         }
         if matches!(item.indexed, Some(Indexed::NotIndexed)) {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         }
         let mut chosen = None;
         for index in self
@@ -1688,7 +1764,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             break;
         }
         let Some((index, reverse)) = chosen else {
-            return Ok(ScanPlan::Unordered);
+            return Ok((ScanPlan::Unordered, None));
         };
         // SQLite weighs this index against a table scan plus a sorter and against other indexes
         // by cost (row widths, covering, LIMIT; whereLoopAddBtree, sqlite3.c:164672-164711, and
@@ -1696,20 +1772,24 @@ impl<V: Vfs> Evaluator<'_, V> {
         // which leaves SQLite no other plan, makes the index scan certain; any other query keeps
         // the plan from before ordered scans, which evaluates every row.
         if usage == OrderingUse::Scan && matches!(item.indexed, Some(Indexed::By(_))) {
-            return Ok(ScanPlan::Ordered(Some(ScanOrder::Index {
-                index: Box::new(index),
-                reverse,
-            })));
+            return Ok((
+                ScanPlan::Ordered(Some(ScanOrder::Index {
+                    index: Box::new(index),
+                    reverse,
+                })),
+                None,
+            ));
+        }
+        if probe {
+            return Ok((ScanPlan::Cached, None));
         }
         let rows = self.index_rows(&table, &index, reverse)?;
-        if let Some(l) = input.loops.first_mut() {
-            l.cache = Some(Rc::new(rows));
-        }
-        Ok(if usage == OrderingUse::Insert {
+        let plan = if usage == OrderingUse::Insert {
             ScanPlan::Ordered(None)
         } else {
             ScanPlan::Cached
-        })
+        };
+        Ok((plan, Some(Rc::new(rows))))
     }
     fn group_order(
         &mut self,
@@ -2045,8 +2125,10 @@ impl<V: Vfs> Evaluator<'_, V> {
         projections: &[Projection],
         _input: &[Field],
         scopes: &[Scope<'_>],
-        compound: bool,
+        binding: KeyBinding,
     ) -> Result<Vec<OrderKey>> {
+        let compound = binding == KeyBinding::Compound;
+        let alias_first = binding == KeyBinding::AliasFirst;
         // resolveOrderByTermToExprList, sqlite3.c:107643-107646.
         if terms.len() > catalog::MAX_COLUMNS {
             return Err(error("too many terms in ORDER BY clause"));
@@ -2079,10 +2161,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                 // query's ORDER BY (149235-149246), which Mica still sorts, so a nested query
                 // keeps the first matching name as before.
                 if names.len() == 1 {
-                    let top = self.depth == 1 && self.read_only;
                     fields
                         .iter()
-                        .position(|f| top && f.alias && same(&f.name, &names[0].value))
+                        .position(|f| alias_first && f.alias && same(&f.name, &names[0].value))
                         .or_else(|| fields.iter().position(|f| same(&f.name, &names[0].value)))
                 } else {
                     None
