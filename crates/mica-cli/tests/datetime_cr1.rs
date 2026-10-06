@@ -182,9 +182,9 @@ fn large_tzif_with_bounded_address_space() {
         &run(PathBuf::from(env!("CARGO_BIN_EXE_mica")), "65536"),
         b"2000-01-01 01:00:00\n",
     );
-    // Less space cannot hold the raw file and decoded times; allocation failure
+    // 16 MiB cannot hold the decoded tables; allocation failure
     // must be an ordinary SQL error, never SIGABRT or an incorrect UTC fallback.
-    let failed = run(PathBuf::from(env!("CARGO_BIN_EXE_mica")), "32768");
+    let failed = run(PathBuf::from(env!("CARGO_BIN_EXE_mica")), "16384");
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     assert!(failed.stdout.is_empty(), "{failed:?}");
     assert!(
@@ -219,6 +219,39 @@ fn large_v2_tzif_with_bounded_address_space() {
     // block's tables are retained. Pinned O2 succeeds at 64 MiB.
     for exe in [o2(), PathBuf::from(env!("CARGO_BIN_EXE_mica"))] {
         success(&limited(exe, &zone, "65536"), b"2000-01-01 01:00:00\n");
+    }
+    // Release Mica's measured floor is 32048 KiB; allow 4 MiB above it.
+    success(
+        &limited(PathBuf::from(env!("CARGO_BIN_EXE_mica")), &zone, "36144"),
+        b"2000-01-01 01:00:00\n",
+    );
+}
+
+#[test]
+fn declared_tzif_blocks_larger_than_file_fail_cleanly_with_bounded_address_space() {
+    let fixture = Fixture::new();
+    let zone = fixture.0.join("TruncatedLargeZone");
+    for (version, retained) in [(0, false), (b'2', false), (b'2', true)] {
+        let mut bytes = Vec::new();
+        tzif_block(&mut bytes, version, false, 0);
+        let count_offset = if retained {
+            let second = bytes.len();
+            tzif_block(&mut bytes, version, true, 0);
+            second + 32
+        } else {
+            32
+        };
+        bytes[count_offset..count_offset + 4].copy_from_slice(&3_000_000_i32.to_be_bytes());
+        bytes.resize(1024, 0);
+        fs::write(&zone, &bytes).unwrap();
+        assert_eq!(fs::metadata(&zone).unwrap().len(), 1024);
+        let failed = limited(PathBuf::from(env!("CARGO_BIN_EXE_mica")), &zone, "16384");
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "{failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("local time unavailable"),
+            "{failed:?}"
+        );
     }
 }
 

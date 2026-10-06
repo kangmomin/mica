@@ -157,7 +157,8 @@ impl TzCache {
                 if header.starts_with(b"TZif") {
                     // Even a truncated recognized header is a malformed TZif.
                     if complete {
-                        entry.zone = Tzif::read(&mut file, &header).map(Zone::File);
+                        entry.zone = Tzif::read(&mut file, &header, metadata.len().checked_sub(44))
+                            .map(Zone::File);
                     }
                     // A malformed TZif is unsupported, not a retained file interpretation.
                     if entry.zone.is_some() {

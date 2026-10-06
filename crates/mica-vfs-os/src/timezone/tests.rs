@@ -215,6 +215,66 @@ fn tzif_types_transitions_footer_and_validation() {
 }
 
 #[test]
+fn tzif_without_transitions_ignores_fixed_and_dst_footers() {
+    // O2: TZ=<fixture> .oracles/build/sqlite3 :memory:
+    // "SELECT datetime(1719792000,'unixepoch','localtime');"
+    // Both footers give 2024-07-01 01:00:00, using the +01:00 local type.
+    for footer in ["<+02>-2", "<+01>-1<+02>,M3.5.0,M10.5.0/3"] {
+        let bytes = fixture(b'2', &[(3600, false)], &[], &[], footer, false);
+        let zone = Tzif::parse(&bytes).unwrap();
+        assert_eq!(zone.local_time(1719792000).unwrap().hour, 1);
+    }
+}
+
+#[test]
+fn tzif_declared_blocks_larger_than_file_are_rejected() {
+    for version in [0, b'2'] {
+        let mut bytes = fixed(version, 3600);
+        bytes.resize(1024, 0);
+        bytes[32..36].copy_from_slice(&3_000_000_i32.to_be_bytes());
+        assert!(Tzif::parse(&bytes).is_none());
+        let header = bytes[..44].try_into().unwrap();
+        let mut input = std::io::Cursor::new(&bytes[44..]);
+        let remaining = input.get_ref().len() as u64;
+        assert!(Tzif::read(&mut input, header, Some(remaining)).is_none());
+        assert_eq!(input.position(), 0); // Reject before even reading a block.
+    }
+    let mut bytes = fixed(b'2', 3600);
+    // The empty v1 block is 10 bytes, so the retained header starts at 54.
+    bytes[86..90].copy_from_slice(&3_000_000_i32.to_be_bytes());
+    bytes.resize(1024, 0);
+    assert!(Tzif::parse(&bytes).is_none());
+    let header = bytes[..44].try_into().unwrap();
+    let mut input = std::io::Cursor::new(&bytes[44..]);
+    let remaining = input.get_ref().len() as u64;
+    assert!(Tzif::read(&mut input, header, Some(remaining)).is_none());
+    assert_eq!(input.position(), 54); // Only v1 and the second header were read.
+
+    // The retained block fits the original remaining length, but the sum of
+    // v1 + second header + retained block does not: one block byte is missing.
+    let mut bytes = fixed(b'2', 3600);
+    bytes.truncate(107);
+    let header = bytes[..44].try_into().unwrap();
+    let mut input = std::io::Cursor::new(&bytes[44..]);
+    let remaining = input.get_ref().len() as u64;
+    assert!(Tzif::read(&mut input, header, Some(remaining)).is_none());
+    assert_eq!(input.position(), 54);
+}
+
+#[test]
+fn tzif_stream_without_known_length_preserves_validation() {
+    for version in [0, b'2'] {
+        let bytes = fixture(version, &[(3600, false)], &[(0, 0)], &[], "<+01>-1", false);
+        let header = bytes[..44].try_into().unwrap();
+        let mut input = &bytes[44..];
+        let zone = Tzif::read(&mut input, header, None).unwrap();
+        assert_eq!(zone.local_time(1719792000).unwrap().hour, 1);
+        let mut short = &bytes[44..bytes.len() - 1];
+        assert!(Tzif::read(&mut short, header, None).is_none());
+    }
+}
+
+#[test]
 fn discarded_v1_block_still_validates_every_field() {
     let valid = fixture(
         b'2',

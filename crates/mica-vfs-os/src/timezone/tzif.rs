@@ -19,7 +19,7 @@ pub(super) struct Tzif {
     leaps: Vec<(i64, i32)>,
     footer: Option<Posix>,
 }
-// Fixed stack storage keeps discarded blocks and newline-delimited footers
+// Fixed stack storage keeps blocks and newline-delimited footers
 // bounded to 4 KiB of input at a time, including arbitrarily long POSIX names.
 struct Reader<R> {
     input: R,
@@ -136,15 +136,24 @@ impl Tzif {
     pub(super) fn parse(mut bytes: &[u8]) -> Option<Self> {
         let mut header = [0; 44];
         bytes.read_exact(&mut header).ok()?;
-        Self::read(&mut bytes, &header)
+        let remaining = u64::try_from(bytes.len()).ok()?;
+        Self::read(&mut bytes, &header, Some(remaining))
     }
-    pub(super) fn read(input: &mut impl Read, bytes: &[u8; 44]) -> Option<Self> {
+    pub(super) fn read(
+        input: &mut impl Read,
+        bytes: &[u8; 44],
+        remaining: Option<u64>,
+    ) -> Option<Self> {
         let mut header = Header::parse(bytes)?;
         let wide = header.version != 0;
+        let first_length = u64::try_from(header.length(false)?).ok()?;
+        if remaining.is_some_and(|available| first_length > available) {
+            return None;
+        }
         if wide {
             // Validate the discarded v1 block with the very same checks, but
             // without allocating either its raw data or its decoded tables.
-            let mut first = Reader::new(input.by_ref().take(header.length(false)? as u64));
+            let mut first = Reader::new(input.by_ref().take(first_length));
             Self::block(&mut first, &header, false, false)?;
             let mut second = [0; 44];
             input.read_exact(&mut second).ok()?;
@@ -154,21 +163,20 @@ impl Tzif {
             }
             header = next;
         }
-        // The retained block is bounded by the validated header, never file
-        // length. All variable-sized allocations remain fallible.
-        let length = header.length(wide)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(length).ok()?;
-        input
-            .by_ref()
-            .take(length as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() != length {
+        let length = u64::try_from(header.length(wide)?).ok()?;
+        let declared = if wide {
+            first_length.checked_add(44)?.checked_add(length)?
+        } else {
+            length
+        };
+        // Reject truncated declarations before reserving decoded tables.
+        if remaining.is_some_and(|available| declared > available) {
             return None;
         }
-        let mut zone = Self::block(&mut Reader::new(bytes.as_slice()), &header, wide, true)?;
-        drop(bytes);
+        // Decode directly from the bounded input, without a raw-block copy.
+        // All variable-sized decoded-table allocations remain fallible.
+        let mut block = Reader::new(input.by_ref().take(length));
+        let mut zone = Self::block(&mut block, &header, wide, true)?;
         let mut tail = Reader::new(input);
         if wide {
             if tail.byte()? != b'\n' {
