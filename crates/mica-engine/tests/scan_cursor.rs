@@ -261,6 +261,245 @@ fn early_stops_are_withheld_where_sqlite_evaluates_more() {
     }
 }
 
+/// Damages the right leaf of the two-leaf table whose interior root is page `root` (512-byte pages).
+fn damage_right_leaf(bytes: &mut [u8], root: usize) {
+    let page = (root - 1) * 512;
+    assert_eq!(bytes[page], 5);
+    let right = u32::from_be_bytes(bytes[page + 8..page + 12].try_into().unwrap()) as usize;
+    bytes[(right - 1) * 512] = 0;
+}
+
+#[test]
+fn early_stops_need_audited_expressions_and_no_column_named_rowid() {
+    let vfs = MemoryVfs::new();
+    let db = Connection::open(vfs.clone(), "scan.db", OpenOptions::default()).unwrap();
+    run(
+        &db,
+        "PRAGMA page_size=512;
+         CREATE TABLE t(a, b INT, s TEXT, n TEXT COLLATE NOCASE, k INT NOT NULL);
+         INSERT INTO t VALUES(zeroblob(300), 12, 'x', 'x', 7),(zeroblob(300), 13, 'y', 'y', 7);
+         CREATE TABLE r(a, \"rowid\" INT); INSERT INTO r VALUES(zeroblob(300), 10),(zeroblob(300), 20);
+         CREATE TABLE q(a, OID INT); INSERT INTO q VALUES(zeroblob(300), 10),(zeroblob(300), 20);
+         CREATE TABLE w(a, _rowid_ INT); INSERT INTO w VALUES(zeroblob(300), 10),(zeroblob(300), 20);",
+    );
+    let roots = run(
+        &db,
+        "SELECT rootpage FROM sqlite_schema WHERE name IN ('t', 'r', 'q', 'w') ORDER BY name",
+    );
+    db.close().unwrap();
+    let mut bytes = vfs.file_bytes("scan.db").unwrap();
+    for root in roots {
+        let Value::Integer(root) = root[0] else {
+            panic!("rootpage")
+        };
+        damage_right_leaf(&mut bytes, root as usize);
+    }
+    vfs.set_file_bytes("scan.db", bytes);
+    let db = Connection::open(vfs, "scan.db", OpenOptions::default()).unwrap();
+    // Each first query keeps the full scan, which reaches the damaged leaf, because an expression
+    // or name in it is outside what both engines evaluate alike; its control stops in the first
+    // leaf (in WHERE, result columns and ORDER BY keys).
+    let i = Value::Integer;
+    for (excluded, control, expected) in [
+        // A hex literal: SQLite rejects a negated minimum while generating code.
+        (
+            "SELECT rowid FROM t WHERE b > -0x1 ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE b > -1 ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, CASE WHEN b = 12 THEN 1 ELSE 0x10 END FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, CASE WHEN b = 12 THEN 1 ELSE 16 END FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(1)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, b + 0x1 LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, b + 1 LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE b <> 0X0",
+            "SELECT min(rowid) FROM t WHERE b <> 0",
+            vec![i(1)],
+        ),
+        // Unary minus over a parenthesized number: SQLite sees no parentheses.
+        (
+            "SELECT rowid FROM t WHERE b > -(1) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE b > -1 ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, -(12) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, -(b + 0) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(-12)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, b - -(1) LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, b - -1 LIMIT 1",
+            vec![i(1)],
+        ),
+        // LIKE and GLOB validate their pattern before their NULL checks in SQLite.
+        (
+            "SELECT rowid FROM t WHERE s LIKE 'x' ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE s = 'x' ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, s GLOB 'x' FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, s = 'x' FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(1)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, s LIKE 'x' LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, s = 'x' LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE s LIKE 'x'",
+            "SELECT min(rowid) FROM t WHERE s = 'x'",
+            vec![i(1)],
+        ),
+        // A function outside the audited list, or with DISTINCT or ORDER BY.
+        (
+            "SELECT rowid FROM t WHERE substr(s, 1) = 'x' ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE ifnull(s, '') = 'x' ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, upper(s) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, typeof(s) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), Value::text("text")],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, lower(s) LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, length(s) LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, max(b, 1) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, coalesce(b, 1) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(12)],
+        ),
+        (
+            "SELECT rowid, abs(b ORDER BY b) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, abs(b) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(12)],
+        ),
+        (
+            "SELECT rowid FROM t WHERE abs(b ORDER BY b) > 0 ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE abs(b) > 0 ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, abs(b ORDER BY b) LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, abs(b) LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, abs(b) FROM t ORDER BY rowid, abs(b ORDER BY b) LIMIT 1",
+            "SELECT rowid, abs(b) FROM t ORDER BY rowid, abs(b) LIMIT 1",
+            vec![i(1), i(12)],
+        ),
+        (
+            "SELECT rowid, abs(DISTINCT b) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, iif(b, abs(b), 0) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(12)],
+        ),
+        // Subqueries.
+        (
+            "SELECT rowid FROM t WHERE b IN (SELECT 12) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE b IN (12) ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, (SELECT 1) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, nullif(1, 2) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(1)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, (SELECT 1) LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, b LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE EXISTS (SELECT 1)",
+            "SELECT min(rowid) FROM t WHERE 1",
+            vec![i(1)],
+        ),
+        // A list IN compares with its left operand's collation only in SQLite.
+        (
+            "SELECT rowid FROM t WHERE s IN ('X' COLLATE NOCASE, 'z') ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE s IN ('x', 'z') ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, s IN ('X' COLLATE NOCASE, 'z') FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, s IN ('x', 'z') FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(1)],
+        ),
+        (
+            "SELECT rowid FROM t ORDER BY rowid, s IN ('x' COLLATE NOCASE, 'z') LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid, s IN ('x', 'z') LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid FROM t WHERE 'X' IN (n, 'z') ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE 'x' IN (s, 'z') ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE 'X' IN (+n, 'z')",
+            "SELECT min(rowid) FROM t WHERE 'x' IN (+s, 'z')",
+            vec![i(1)],
+        ),
+        // An equality written the other way round propagates too; a null test under unary minus
+        // is reduced too.
+        (
+            "SELECT rowid FROM t WHERE 12 = b AND b IN (b, 99, 100) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE 12 = b AND k IN (k, 99, 100) ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE 12 = b AND b IN (b, 99, 100)",
+            "SELECT min(rowid) FROM t WHERE 12 = b AND k IN (k, 99, 100)",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, -k IS NULL FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, -b IS NULL FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(0)],
+        ),
+        // A real column named like the rowid: Mica's result names confuse it with the rowid.
+        (
+            "SELECT oid FROM r ORDER BY oid LIMIT 1",
+            "SELECT oid FROM t ORDER BY oid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(_rowid_) FROM r",
+            "SELECT min(_rowid_) FROM t",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid FROM q ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(oid) FROM w",
+            "SELECT min(oid) FROM t",
+            vec![i(1)],
+        ),
+    ] {
+        assert_eq!(
+            outcome(&db, excluded),
+            Err(ResultCode::Corrupt),
+            "{excluded}"
+        );
+        assert_eq!(outcome(&db, control), Ok(vec![expected]), "{control}");
+    }
+}
+
 #[test]
 fn streamed_records_expand_defaults_and_restore_real_affinity() {
     let vfs = MemoryVfs::new();

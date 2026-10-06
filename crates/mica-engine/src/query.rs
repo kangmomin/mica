@@ -1427,15 +1427,17 @@ impl<V: Vfs> Evaluator<'_, V> {
     ///   (sqlite3.c:164492-164514, 165232-165331);
     /// - no WHERE name for the rowid: no rowid seek, IN loop (160888-160902, 111502-111517) or
     ///   multi-index OR;
-    /// - no subquery in WHERE, result columns or ORDER BY keys: no correlated term moves last
-    ///   (158575-158651), and no aggregate inside one belongs to this query (107383-107399);
+    /// - no column named like the rowid, which Mica's result names confuse with it (`rowid_named`);
+    /// - only expressions whose evaluation both engines share row by row in WHERE, result columns
+    ///   and ORDER BY keys (`audited`): no subquery, so no correlated term moves last
+    ///   (158575-158651) and no aggregate inside one belongs to this query (107383-107399);
     /// - no cacheable term ahead of its WHERE position (`JoinLoop::reordered`);
     /// - nothing SQLite evaluates beyond such a scan: WHERE constant propagation
     ///   (`propagates_constant`), COLLATE in a branch (`collate_in_branch`,
     ///   `collated_condition`), a constant concatenation computed before the scan
     ///   (`constant_concat`), a name SQLite resolves to a constant where Mica binds it
-    ///   (`resolved_otherwise`), or a name bound to no column that SQLite may resolve to a result
-    ///   alias where Mica does not, or the reverse (`alias_dependent`).
+    ///   (`bound_truth_name`, `never_null_test`), or a name bound to no column that SQLite may
+    ///   resolve to a result alias where Mica does not, or the reverse (`alias_dependent`).
     ///
     /// Then an ORDER BY whose keys pass `rowid_order` needs no sorter, and min()/max() of the
     /// rowid (`rowid_minmax`) is decided by the first row.
@@ -1465,6 +1467,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             .schema(table.schema)
             .indexes(&table.name)
             .is_empty()
+            || rowid_named(&table)
         {
             return Ok(None);
         }
@@ -1496,9 +1499,16 @@ impl<V: Vfs> Evaluator<'_, V> {
             })
             .collect();
         let evaluated = || terms.iter().chain(&outputs).copied();
-        if evaluated().chain(&keys).any(contains_subquery)
-            || alias_dependent(q, written, results, &scopes)?
-        {
+        // An ORDER BY term is resolved as written before it is matched to a result column
+        // (resolveOrderGroupBy, sqlite3.c:107865-107872), and `expr_equivalent` ignores a scalar
+        // function's ORDER BY.
+        let written_keys = written.iter().map(|t| &t.expr);
+        for e in evaluated().chain(&keys).chain(written_keys) {
+            if !audited(e, &table, &scopes)? {
+                return Ok(None);
+            }
+        }
+        if alias_dependent(q, written, results, &scopes)? {
             return Ok(None);
         }
         for e in &terms {
@@ -1517,7 +1527,12 @@ impl<V: Vfs> Evaluator<'_, V> {
             }
         }
         for e in evaluated().chain(&keys) {
-            if resolved_otherwise(e, &table, &scopes)? {
+            if bound_truth_name(e, &scopes)? {
+                return Ok(None);
+            }
+        }
+        for e in evaluated().chain(&keys) {
+            if never_null_test(e, &table, &scopes)? {
                 return Ok(None);
             }
         }
@@ -3482,24 +3497,99 @@ fn flatten_inner_groups(items: &[FromItem], out: &mut Vec<FromItem>) {
     }
 }
 
-/// Whether `expr` holds a subquery: scalar, EXISTS, IN (SELECT ...) or IN table.
-fn contains_subquery(expr: &Expr) -> bool {
+/// Whether the table has a column named like its rowid. Mica names the rowid's field `rowid`
+/// (`table_fields`) and matches an ORDER BY name to a result name first (`order_keys`), so with a
+/// real column `rowid` an unaliased `_rowid_` result takes `ORDER BY rowid`, which SQLite binds to
+/// the column: an unaliased result name is no alias there (sqlite3.c:107527, 110539).
+fn rowid_named(table: &Table) -> bool {
+    (table.columns.iter()).any(|c| ["rowid", "_rowid_", "oid"].iter().any(|n| same(&c.name, n)))
+}
+/// Whether every node of `expr` is of a kind both engines evaluate alike, row by row and before
+/// the scan: SQLite raises none of its errors while preparing where Mica raises it evaluating, and
+/// no row gets another value, error or WHERE outcome. Not so:
+/// - a hex literal: codeInteger rejects a negated minimum while generating code
+///   (sqlite3.c:112288-112325, 113048-113053), even in a branch no row takes;
+/// - unary minus over a parenthesized number: SQLite has no parentheses, so
+///   -(9223372036854775808) is an integer for codeInteger and a real for Mica;
+/// - LIKE, GLOB, MATCH and REGEXP: SQLite calls functions that validate the pattern and ESCAPE
+///   before their NULL checks (128780-128810) and counts MATCH ... ESCAPE arguments while
+///   resolving names (107192-107198);
+/// - a function outside a short list, or with DISTINCT or ORDER BY (a scalar ORDER BY fails name
+///   resolution, 107332); min()/max() with one argument are left to `rowid_minmax`;
+/// - an IN list item with a collation of its own: SQLite compares a list with the left operand's
+///   collation only (112115-112141, 111779-111782);
+/// - subqueries, row values and RAISE.
+fn audited(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
+    const FUNCTIONS: [&str; 7] = [
+        "abs", "coalesce", "ifnull", "iif", "nullif", "typeof", "length",
+    ];
     let mut pending = vec![expr];
     while let Some(e) = pending.pop() {
-        if matches!(
-            &e.kind,
-            ExprKind::Exists(_)
-                | ExprKind::Subquery(_)
-                | ExprKind::In {
-                    set: InSet::Select(_) | InSet::Table(_),
-                    ..
+        let admitted = match &e.kind {
+            ExprKind::Literal(Literal::Number(n)) => !n.starts_with("0x") && !n.starts_with("0X"),
+            ExprKind::Unary {
+                op: UnaryOp::Minus,
+                expr: operand,
+            } => {
+                let number = matches!(
+                    strip_parentheses(operand).kind,
+                    ExprKind::Literal(Literal::Number(_))
+                );
+                !(number && matches!(operand.kind, ExprKind::Parenthesized(_)))
+            }
+            ExprKind::In {
+                set: InSet::List(list),
+                ..
+            } => {
+                let mut own = false;
+                for item in list {
+                    own = own || collated_item(item, table, scopes)?;
                 }
-        ) {
-            return true;
+                !own
+            }
+            ExprKind::Function(f) => {
+                let name = f.name.value.as_str();
+                !f.distinct
+                    && f.order_by.is_empty()
+                    && (FUNCTIONS.iter().any(|n| same(name, n))
+                        || f.args.len() == 1 && (same(name, "min") || same(name, "max")))
+            }
+            ExprKind::Literal(_)
+            | ExprKind::Identifier(_)
+            | ExprKind::BooleanName { .. }
+            | ExprKind::Parameter(_)
+            | ExprKind::Parenthesized(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Collate { .. }
+            | ExprKind::IsNull { .. }
+            | ExprKind::Between { .. }
+            | ExprKind::Case { .. }
+            | ExprKind::Cast { .. } => true,
+            _ => false,
+        };
+        if !admitted {
+            return Ok(false);
         }
         pending.extend(bind::children(e));
     }
-    false
+    Ok(true)
+}
+/// Whether an IN list item may carry a collation of its own: a COLLATE, or a name bound to a
+/// column declared with a collation other than BINARY (the rowid has none).
+fn collated_item(item: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![item];
+    while let Some(e) = pending.pop() {
+        if matches!(e.kind, ExprKind::Collate { .. })
+            || local_column(e, scopes)?
+                .and_then(|c| table.columns.get(c))
+                .is_some_and(|c| c.collation != Collation::Binary)
+        {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
 }
 /// The column of this query's table that `expr` names, if it is a name bound in the innermost scope.
 fn local_column(expr: &Expr, scopes: &[Scope<'_>]) -> Result<Option<usize>> {
@@ -3525,44 +3615,17 @@ fn names_rowid(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool>
     }
     Ok(false)
 }
-/// Whether `expr` names a column of this query's table.
-fn references_table(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
-    let mut pending = vec![expr];
-    while let Some(e) = pending.pop() {
-        if local_column(e, scopes)?.is_some() {
-            return Ok(true);
-        }
-        pending.extend(bind::children(e));
-    }
-    Ok(false)
-}
-/// A literal, parameter or TRUE/FALSE, possibly under unary operators, parentheses or COLLATE:
-/// a constant for exprNodeIsConstant (sqlite3.c:110714-110780).
-fn plain_constant(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Literal(_) | ExprKind::Parameter(_) | ExprKind::BooleanName { .. } => true,
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Parenthesized(expr)
-        | ExprKind::Collate { expr, .. } => plain_constant(expr),
-        _ => false,
-    }
-}
 /// Whether a scan in rowid order satisfies ORDER BY `keys` (bound to this query): the first key
 /// names the rowid, and since the rowid is unique every later key that references the table or
-/// is constant is satisfied too (wherePathSatisfiesOrderBy, sqlite3.c:165686-165768).
+/// is constant is satisfied too (wherePathSatisfiesOrderBy, sqlite3.c:165686-165768). After
+/// `audited`, `bound_truth_name`, `never_null_test` and `alias_dependent`, every later key is one
+/// of the two: it holds only this table's columns, literals, parameters, truth values and
+/// constant functions (110714-110780), so it needs no check of its own.
 fn rowid_order(table: &Table, keys: &[Expr], scopes: &[Scope<'_>]) -> Result<bool> {
-    let Some((first, rest)) = keys.split_first() else {
+    let Some(first) = keys.first() else {
         return Ok(false);
     };
-    if !local_column(strip_collate(first), scopes)?.is_some_and(|c| is_rowid(table, c)) {
-        return Ok(false);
-    }
-    for key in rest {
-        if !plain_constant(key) && !references_table(key, scopes)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(local_column(strip_collate(first), scopes)?.is_some_and(|c| is_rowid(table, c)))
 }
 /// `Some(descending)` when every aggregate is the same min() or max() of the bare rowid: SQLite's
 /// min/max optimization then stops after the first row of a rowid-order scan (minMaxQuery,
@@ -3680,22 +3743,28 @@ fn propagates_constant(terms: &[&Expr], scopes: &[Scope<'_>]) -> Result<bool> {
 fn is_null_literal(e: &Expr) -> bool {
     matches!(strip_parentheses(e).kind, ExprKind::Literal(Literal::Null))
 }
-/// Whether SQLite resolves a name in `expr` to a constant that Mica keeps bound:
-/// - TRUE/FALSE bound to a column, whose uses `propagates_constant` does not count and which the
-///   parser turns into a truth value inside a one-element IN list (110738-110743, 175461-175466);
-/// - a null test of an operand that can never be NULL, which name resolution replaces by 0 or 1
-///   (107087-107123; sqlite3ExprCanBeNull, 111065-111087): after parentheses and unary +/-, the
-///   table's rowid or a NOT NULL column.
-fn resolved_otherwise(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
+/// Whether `expr` holds TRUE/FALSE bound to a column: SQLite's parser turns it into a truth value
+/// inside a one-element IN list (sqlite3.c:110738-110743, 175461-175466), and
+/// `propagates_constant` does not count its uses.
+fn bound_truth_name(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if let ExprKind::BooleanName { name, .. } = &e.kind
+            && bind::resolve(std::slice::from_ref(name), scopes)?.is_some()
+        {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
+/// Whether `expr` holds a null test of an operand that can never be NULL, which SQLite's name
+/// resolution replaces by 0 or 1 (107087-107123; sqlite3ExprCanBeNull, 111065-111087): after
+/// parentheses and unary +/-, the table's rowid or a NOT NULL column.
+fn never_null_test(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
     let mut pending = vec![expr];
     while let Some(e) = pending.pop() {
         let operand = match &e.kind {
-            ExprKind::BooleanName { name, .. } => {
-                if bind::resolve(std::slice::from_ref(name), scopes)?.is_some() {
-                    return Ok(true);
-                }
-                None
-            }
             ExprKind::IsNull { expr, .. } => Some(&**expr),
             ExprKind::Binary {
                 op: BinaryOp::Is | BinaryOp::IsNot,
