@@ -198,3 +198,49 @@ CREATE TRIGGER lg_bare AFTER INSERT ON lg WHEN new.v = 3 BEGIN
 END;
 INSERT INTO lg VALUES(3);
 SELECT * FROM lg ORDER BY v;
+-- A FROM-clause subquery or view without a LIMIT of its own keeps table-order scans: SQLite may
+-- drop its ORDER BY (outer ORDER BY or join, sqlite3.c:149235-149246), flatten it into an outer
+-- LIMIT (146398-146454) or skip its unused result columns.
+CREATE TABLE fs(id INTEGER PRIMARY KEY, a);
+INSERT INTO fs VALUES(1,1),(2,1.0),(3,2);
+SELECT typeof(a) FROM (SELECT DISTINCT a FROM fs ORDER BY id DESC) ORDER BY 1;
+CREATE VIEW fsv AS SELECT DISTINCT a FROM fs ORDER BY id DESC;
+SELECT typeof(a) FROM fsv ORDER BY 1;
+SELECT typeof(a), a FROM (SELECT DISTINCT a FROM fs ORDER BY id DESC LIMIT 5) ORDER BY 1;
+SELECT * FROM (SELECT * FROM fs ORDER BY id DESC LIMIT 2) ORDER BY id;
+CREATE TABLE fe(id INTEGER PRIMARY KEY, a);
+INSERT INTO fe VALUES(1,1),(2,-9223372036854775808);
+SELECT * FROM (SELECT abs(a) FROM fe ORDER BY id DESC, (SELECT 0 LIMIT NULL)) LIMIT 1;
+SELECT * FROM (SELECT abs(a) FROM fe ORDER BY id DESC, (SELECT 0 LIMIT NULL)) LIMIT -1;
+SELECT count(*) FROM (SELECT abs(a) FROM fe ORDER BY id DESC, (SELECT 0 LIMIT NULL));
+CREATE VIEW fev AS SELECT abs(a) FROM fe ORDER BY id DESC, (SELECT 0 LIMIT NULL);
+SELECT * FROM fev LIMIT 1;
+SELECT count(*) FROM fev;
+-- A trailing term whose only link to the table is a correlated subquery: SQLite satisfies it
+-- without evaluating it; Mica keeps the table-order scan and the sorter (as before).
+CREATE TABLE fc(id INTEGER PRIMARY KEY, a);
+INSERT INTO fc VALUES(1,-9223372036854775808),(2,1);
+SELECT DISTINCT abs(a) FROM fc ORDER BY id DESC, (SELECT a+(SELECT 0 LIMIT NULL)) LIMIT 1 OFFSET 1;
+-- Quoted names follow the AS/`*` rule too, and TRUE/FALSE inside ORDER BY expressions take
+-- result aliases (lookupName, sqlite3.c:106761-106797).
+CREATE TABLE fq(true INTEGER PRIMARY KEY, a);
+INSERT INTO fq VALUES(1,1),(2,-9223372036854775808);
+SELECT _rowid_, abs(a) AS true FROM fq ORDER BY "true" LIMIT 1;
+SELECT rowid, abs(a) AS true FROM fq ORDER BY [true] DESC LIMIT 1;
+SELECT DISTINCT abs(a), (SELECT 1) AS true FROM fe ORDER BY id, +true LIMIT 1;
+SELECT a, (SELECT 1) AS false FROM fs ORDER BY id, coalesce(false, 0) LIMIT 1;
+CREATE TABLE fa(a, b);
+INSERT INTO fa VALUES(1,9),(2,8);
+SELECT a, b AS a FROM fa ORDER BY a;
+SELECT a AS true FROM fs ORDER BY -true;
+SELECT a AS true FROM fs ORDER BY true + 0 DESC, id;
+-- Derived columns cannot be named TRUE or FALSE (sqlite3ColumnsFromExprList,
+-- sqlite3.c:143984-143988): they become columnN, so outer TRUE/FALSE stay literals.
+SELECT true AS false FROM (SELECT a AS true FROM fa) ORDER BY false DESC LIMIT 1;
+SELECT 0 AS true, * FROM (SELECT 1 AS true, 2 AS false UNION ALL SELECT 2, 1) ORDER BY true, false LIMIT 1;
+SELECT true FROM (SELECT 7 AS true);
+SELECT * FROM (SELECT 5 AS false, 6 AS column2);
+CREATE VIEW fn(true, x) AS SELECT 1, 2;
+SELECT true, x FROM fn;
+CREATE TABLE fd AS SELECT 1 AS true, 2 AS column1, 3 AS "False";
+PRAGMA table_info(fd);

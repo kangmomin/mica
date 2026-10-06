@@ -196,8 +196,20 @@ struct CoreOptions<'a> {
     /// DISTINCT, into fresh registers (not a scalar or EXISTS subquery). selectInnerLoop and
     /// makeSorterRecord, sqlite3.c:142975-142980, 142417-142419.
     defer_rows: bool,
+    /// Whether a scan may produce the ORDER BY (see `source_query`).
+    ordered_scans: bool,
     discard: bool,
     insert: Option<&'a crate::dml::InsertTarget>,
+}
+
+/// What a single-table scan contributes to the ORDER BY (`ordering_source`).
+enum ScanPlan {
+    /// The sorter orders rows read in table order.
+    Unordered,
+    /// The scan (or the rows it cached) is in the final order: no sorter.
+    Ordered(Option<ScanOrder>),
+    /// The scan follows the leading rowid term, and the sorter orders the rows by every term.
+    Prefix(ScanOrder),
 }
 
 impl RowWindow {
@@ -594,6 +606,18 @@ impl<V: Vfs> Evaluator<'_, V> {
     ) -> Result<Relation> {
         self.query_mode(q, outer, describe, None, false, None)
     }
+    /// A FROM-clause subquery or a view's query. SQLite may drop its ORDER BY
+    /// (sqlite3.c:149235-149246), flatten it into the outer query (146398-146454) or skip its
+    /// unused result columns, so without a LIMIT of its own it keeps table-order scans.
+    pub(crate) fn source_query(
+        &mut self,
+        q: &Select,
+        outer: &[Scope<'_>],
+        describe: bool,
+    ) -> Result<Relation> {
+        self.from_source = true;
+        self.query(q, outer, describe)
+    }
     pub(crate) fn query_to_insert(
         &mut self,
         q: &Select,
@@ -619,6 +643,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         exists: bool,
         insert: Option<&crate::dml::InsertTarget>,
     ) -> Result<Relation> {
+        let from_source = std::mem::take(&mut self.from_source);
         if self.depth >= 64 {
             return Err(error("too many levels of subquery or view nesting"));
         }
@@ -645,6 +670,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         let previous_tables = describe.then(|| std::mem::take(&mut self.read_tables));
         self.depth += 1;
+        self.from_source = from_source;
         let result = self.query_inner(q, outer, describe, cap, exists, insert);
         self.depth -= 1;
         if describe && let Ok(relation) = &result {
@@ -680,6 +706,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         exists: bool,
         insert: Option<&crate::dml::InsertTarget>,
     ) -> Result<Relation> {
+        let from_source = std::mem::take(&mut self.from_source);
         // convertCompoundSelectToSubquery, sqlite3.c:147236-147303:
         // ORDER BY is resolved against the compound before this rewrite, but
         // its comparisons then use the derived columns' leftmost collations.
@@ -771,6 +798,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
                 defer_rows: q.limit.is_some() && cap.is_none(),
+                ordered_scans: !from_source || q.limit.is_some(),
                 discard,
                 insert: core_insert,
             },
@@ -798,6 +826,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                         window: None,
                         sort_limit: None,
                         defer_rows: false,
+                        ordered_scans: false,
                         discard: false,
                         insert: None,
                     },
@@ -830,6 +859,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     window: if streaming { Some(&mut window) } else { None },
                     sort_limit: None,
                     defer_rows: false,
+                    ordered_scans: false,
                     discard,
                     insert: core_insert,
                 },
@@ -970,6 +1000,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             mut window,
             sort_limit,
             defer_rows,
+            ordered_scans,
             discard,
             insert,
         } = options;
@@ -1036,6 +1067,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     window,
                     sort_limit,
                     defer_rows,
+                    ordered_scans,
                     discard,
                     insert,
                 },
@@ -1055,6 +1087,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             mut window,
             sort_limit,
             defer_rows,
+            ordered_scans,
             discard,
             insert,
         } = options;
@@ -1063,7 +1096,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         let (fields, projections) = self.projections(&q.columns, &input.fields, &scopes)?;
         let mut predicate = q.where_clause.clone();
         if let Some(e) = &mut predicate {
-            expand_aliases(e, &fields, &projections, &input.fields, &scopes)?;
+            expand_aliases(e, &fields, &projections, &input.fields, &scopes, false)?;
             self.validate_expr(e, &scopes, false)?;
         }
         let mut group_by = q.group_by.clone();
@@ -1092,7 +1125,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     projection_expr(&projections[position as usize - 1], &input.fields)?;
                 replace_order_expression(e, projection);
             } else {
-                expand_aliases(e, &fields, &projections, &input.fields, &scopes)?;
+                expand_aliases(e, &fields, &projections, &input.fields, &scopes, false)?;
                 self.validate_expr(e, &scopes, true)?;
             }
         }
@@ -1123,7 +1156,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         let mut having = q.having.clone();
         if let Some(e) = &mut having {
-            expand_aliases(e, &fields, &projections, &input.fields, &scopes)?;
+            expand_aliases(e, &fields, &projections, &input.fields, &scopes, false)?;
             self.validate_expr(e, &scopes, true)?;
         }
         if !group_by.is_empty()
@@ -1181,18 +1214,26 @@ impl<V: Vfs> Evaluator<'_, V> {
         };
         // sqlite3.c:149655-149660: a scan whose order satisfies ORDER BY needs no sorter, so
         // the ORDER BY terms are never evaluated and rows go out as the scan reads them.
-        let ordered_scan = !grouped
-            && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
-        // A sorter that SQLite feeds keys first (`defer_rows`) meets rows in their scan order
-        // after evaluating each row's ORDER BY terms. Mica evaluates the result columns first, so
-        // a reversed rowid scan would raise a later row's result-column error before SQLite's
-        // key error; such a scan stays in table order, as before ordered scans.
-        if !ordered_scan
-            && defer_rows
-            && !q.distinct
+        let plan = if grouped || !ordered_scans {
+            ScanPlan::Unordered
+        } else {
+            self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?
+        };
+        let (ordered_scan, order_scan) = match plan {
+            ScanPlan::Ordered(order) => (true, order),
+            // A sorter that SQLite feeds keys first (`defer_rows`) meets rows in their scan
+            // order after evaluating each row's ORDER BY terms. Mica evaluates the result columns
+            // first, so a reversed rowid scan would raise a later row's result-column error
+            // before SQLite's key error; such a scan stays in table order, as before ordered
+            // scans.
+            ScanPlan::Prefix(_) if defer_rows && !q.distinct => (false, None),
+            ScanPlan::Prefix(order) => (false, Some(order)),
+            ScanPlan::Unordered => (false, None),
+        };
+        if let Some(order) = order_scan
             && let Some(l) = input.loops.first_mut()
         {
-            l.order = None;
+            l.order = Some(order);
         }
         // sqlite3.c:149527-149560: a DISTINCT whose ORDER BY equals its result list
         // (sqlite3ExprListCompare) runs as GROUP BY, which outputs a row only after computing
@@ -1457,12 +1498,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         let scopes = scopes_with(fields, &[], outer);
         let mut early = Vec::new();
         for key in keys {
-            let expr = match &key.expr {
-                OrderExpr::Expr(e) => e.clone(),
-                OrderExpr::Output(i) => {
-                    projection_expr(projections.get(*i).ok_or_else(crate::corrupt)?, fields)?
-                }
-            };
+            let expr = key_expr(key, projections, fields)?;
             let ExprKind::Identifier(names) = &strip_collate(&expr).kind else {
                 return Ok(None);
             };
@@ -1489,32 +1525,26 @@ impl<V: Vfs> Evaluator<'_, V> {
         input: &mut JoinPlan,
         outer: &[Scope<'_>],
         inserting: bool,
-    ) -> Result<bool> {
+    ) -> Result<ScanPlan> {
         // sqlite3.c:165517-165519: no scan satisfies more than 63 ORDER BY terms.
         if keys.is_empty()
             || keys.len() > 63
             || q.from.len() != 1
             || (q.where_clause.is_some() && !inserting)
         {
-            return Ok(false);
+            return Ok(ScanPlan::Unordered);
         }
         let item = &q.from[0];
         let TableSource::Table(name) = &item.source else {
-            return Ok(false);
+            return Ok(ScanPlan::Unordered);
         };
         let Some(table) = self.lookup_table(name)? else {
-            return Ok(false);
+            return Ok(ScanPlan::Unordered);
         };
         let scopes = scopes_with(&input.fields, &[], outer);
         let exprs = keys
             .iter()
-            .map(|key| match &key.expr {
-                OrderExpr::Expr(e) => Ok(e.clone()),
-                OrderExpr::Output(i) => projection_expr(
-                    projections.get(*i).ok_or_else(crate::corrupt)?,
-                    &input.fields,
-                ),
-            })
+            .map(|key| key_expr(key, projections, &input.fields))
             .collect::<Result<Vec<_>>>()?;
         // Leading keys that name a column of the table; a later key that does not ends the list.
         let mut columns = Vec::new();
@@ -1543,28 +1573,32 @@ impl<V: Vfs> Evaluator<'_, V> {
             // wherePathSatisfiesOrderBy, sqlite3.c:165756-165768: the rowid is unique and never
             // NULL, whatever its collation or NULLS clause, so a later term is satisfied when it
             // refers to the table (sqlite3WhereExprUsage, subqueries included) or is constant
-            // (sqlite3ExprIsConstant); any other term leaves the whole ORDER BY to the sorter.
-            // Only references outside subqueries count: a term whose sole link to the table is
-            // inside a subquery goes to the sorter, which evaluates it as before ordered scans
-            // (SQLite skips it when the subquery is correlated with this table).
-            // The scan keeps the rowid term's direction either way (the path's revMask; see
-            // select_core for the sorter that computes keys first).
-            if let Some(l) = input.loops.first_mut() {
-                l.order = Some(ScanOrder::Rowid {
-                    reverse: keys[0].descending,
-                });
-            }
+            // (sqlite3ExprIsConstant); any other term leaves the whole ORDER BY to the sorter,
+            // which still reads the rows in the rowid term's direction (the path's revMask).
+            // A term whose only link to the table is inside a subquery is satisfied in SQLite
+            // only if that subquery really is correlated with the table, which Mica's name
+            // resolution cannot always tell (#7): such a term keeps the table-order scan and the
+            // sorter evaluates it, as before ordered scans.
+            let order = ScanOrder::Rowid {
+                reverse: keys[0].descending,
+            };
+            let origins = vec![1; input.fields.len()];
+            let mut plan = ScanPlan::Ordered(Some(order.clone()));
             for expr in &exprs[1..] {
-                if !references_source(expr, &scopes)?
-                    && !crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
+                if references_source(expr, &scopes)?
+                    || crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
                 {
-                    return Ok(false);
+                    continue;
                 }
+                if self.expr_dependencies(expr, &scopes, 0, &origins)? != 0 {
+                    return Ok(ScanPlan::Unordered);
+                }
+                plan = ScanPlan::Prefix(order.clone());
             }
-            return Ok(true);
+            return Ok(plan);
         }
         if columns.len() != keys.len() || !nulls_in_order {
-            return Ok(false);
+            return Ok(ScanPlan::Unordered);
         }
         if inserting
             && !matches!(item.indexed, Some(Indexed::By(_)))
@@ -1578,10 +1612,10 @@ impl<V: Vfs> Evaluator<'_, V> {
             if let Some(l) = input.loops.first_mut() {
                 l.cache = Some(Rc::new(rows));
             }
-            return Ok(true);
+            return Ok(ScanPlan::Ordered(None));
         }
         if matches!(item.indexed, Some(Indexed::NotIndexed)) {
-            return Ok(false);
+            return Ok(ScanPlan::Unordered);
         }
         for index in self
             .state
@@ -1615,21 +1649,18 @@ impl<V: Vfs> Evaluator<'_, V> {
                 continue;
             }
             if !inserting && self.read_only {
-                if let Some(l) = input.loops.first_mut() {
-                    l.order = Some(ScanOrder::Index {
-                        index: Box::new(index),
-                        reverse,
-                    });
-                }
-                return Ok(true);
+                return Ok(ScanPlan::Ordered(Some(ScanOrder::Index {
+                    index: Box::new(index),
+                    reverse,
+                })));
             }
             let rows = self.index_rows(&table, &index, reverse)?;
             if let Some(l) = input.loops.first_mut() {
                 l.cache = Some(Rc::new(rows));
             }
-            return Ok(true);
+            return Ok(ScanPlan::Ordered(None));
         }
-        Ok(false)
+        Ok(ScanPlan::Unordered)
     }
     fn group_order(
         &mut self,
@@ -1993,8 +2024,13 @@ impl<V: Vfs> Evaluator<'_, V> {
                 }
                 Some(n as usize - 1)
             } else if let ExprKind::Identifier(names) = &e.kind {
+                // resolveAsName, sqlite3.c:107513-107534: an AS or `*` result name first; a
+                // derived name stands for its own expression, which usually matches it.
                 if names.len() == 1 {
-                    fields.iter().position(|f| same(&f.name, &names[0].value))
+                    fields
+                        .iter()
+                        .position(|f| f.alias && same(&f.name, &names[0].value))
+                        .or_else(|| fields.iter().position(|f| same(&f.name, &names[0].value)))
                 } else {
                     None
                 }
@@ -2023,7 +2059,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     )));
                 }
                 let mut expr = term.expr.clone();
-                expand_aliases(&mut expr, fields, projections, _input, scopes)?;
+                expand_aliases(&mut expr, fields, projections, _input, scopes, true)?;
                 self.validate_expr(&expr, scopes, true)?;
                 let meta = self.expression_metadata(&expr, scopes)?;
                 (OrderExpr::Expr(expr), meta)
@@ -2084,7 +2120,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     .fields
                 }
                 TableSource::Subquery(q) => {
-                    let mut relation = self.query(q, outer, true)?;
+                    let mut relation = self.source_query(q, outer, true)?;
                     relation.make_source();
                     let mut fields = relation.fields;
                     unique_names(&mut fields);
@@ -2288,7 +2324,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             let context = self.schema_context;
             self.schema_context = (v.schema == Schema::Main).then_some(Schema::Main);
             let trigger = self.trigger.take();
-            let result = self.query(&v.select, &[], describe);
+            let result = self.source_query(&v.select, &[], describe);
             self.trigger = trigger;
             self.schema_context = context;
             self.sql = sql;
@@ -2493,12 +2529,7 @@ fn grouping_orders_result(
         return Ok(false);
     }
     for (group, key) in groups.iter().zip(keys) {
-        let expr = match &key.expr {
-            OrderExpr::Expr(e) => e.clone(),
-            OrderExpr::Output(i) => {
-                projection_expr(projections.get(*i).ok_or_else(crate::corrupt)?, fields)?
-            }
-        };
+        let expr = key_expr(key, projections, fields)?;
         if key.nulls.is_some()
             || metadata(group, scopes)?
                 .collation
@@ -2627,6 +2658,15 @@ fn replace_order_expression(expr: &mut Expr, replacement: Expr) {
         _ => *expr = replacement,
     }
 }
+/// An ORDER BY key as an expression: its own, or that of the result column it names.
+fn key_expr(key: &OrderKey, projections: &[Projection], fields: &[Field]) -> Result<Expr> {
+    match &key.expr {
+        OrderExpr::Expr(e) => Ok(e.clone()),
+        OrderExpr::Output(i) => {
+            projection_expr(projections.get(*i).ok_or_else(crate::corrupt)?, fields)
+        }
+    }
+}
 fn projection_expr(p: &Projection, fields: &[Field]) -> Result<Expr> {
     match p {
         Projection::Expr(e) => Ok(e.clone()),
@@ -2647,12 +2687,16 @@ fn projection_expr(p: &Projection, fields: &[Field]) -> Result<Expr> {
         }
     }
 }
+/// Replaces result-alias references in `e` by the aliased expressions. In ORDER BY (`order`) a
+/// TRUE/FALSE that names no column of this query is an identifier first, so it takes an AS or
+/// `*` result name before it becomes a literal (lookupName, sqlite3.c:106761-106797, 106847).
 fn expand_aliases(
     e: &mut Expr,
     fields: &[Field],
     projections: &[Projection],
     input: &[Field],
     scopes: &[Scope<'_>],
+    order: bool,
 ) -> Result<()> {
     if let ExprKind::Identifier(names) = &e.kind
         && names.len() == 1
@@ -2662,7 +2706,22 @@ fn expand_aliases(
         *e = projection_expr(&projections[i], input)?;
         return Ok(());
     }
-    bind::rewrite_children(e, |e| expand_aliases(e, fields, projections, input, scopes))
+    if order
+        && let ExprKind::BooleanName { name, .. } = &e.kind
+        && !matches!(
+            bind::resolve(std::slice::from_ref(name), scopes)?,
+            Some((0, _))
+        )
+        && let Some(i) = fields
+            .iter()
+            .position(|f| f.alias && same(&f.name, &name.value))
+    {
+        *e = projection_expr(&projections[i], input)?;
+        return Ok(());
+    }
+    bind::rewrite_children(e, |e| {
+        expand_aliases(e, fields, projections, input, scopes, order)
+    })
 }
 /// `X<>0` with NUMERIC affinity on the 0 (sqlite3.c:111922-111933): NULL stays NULL, a value
 /// that is numerically zero gives 0, anything else (TEXT and BLOB included) gives 1.
@@ -2687,7 +2746,12 @@ pub(crate) fn integer_limit(v: Value) -> Result<i64> {
 }
 pub(crate) fn unique_names(fields: &mut [Field]) {
     let mut used = std::collections::BTreeSet::new();
-    for f in fields {
+    for (i, f) in fields.iter_mut().enumerate() {
+        // sqlite3ColumnsFromExprList, sqlite3.c:143984-143988: a derived column cannot be
+        // named TRUE or FALSE (sqlite3IsTrueOrFalse), whatever named it.
+        if f.name.eq_ignore_ascii_case("true") || f.name.eq_ignore_ascii_case("false") {
+            f.name = format!("column{}", i + 1);
+        }
         let mut count = 0usize;
         while used.contains(&f.name.to_ascii_lowercase()) {
             // sqlite3ColumnsFromExprList, sqlite3.c:143990-144003: strip
@@ -2855,16 +2919,12 @@ fn distinct_may_group(
     }
     let scopes = scopes_with(input, &[], outer);
     for (i, (key, term)) in keys.iter().zip(order).enumerate() {
-        let projection =
-            |j: usize| projection_expr(projections.get(j).ok_or_else(crate::corrupt)?, input);
-        let resolved = match &key.expr {
-            OrderExpr::Output(j) => projection(*j)?,
-            OrderExpr::Expr(e) => e.clone(),
-        };
+        let resolved = key_expr(key, projections, input)?;
+        let output = projection_expr(projections.get(i).ok_or_else(crate::corrupt)?, input)?;
         if key.descending
             || key.nulls == Some(NullOrder::Last)
             || !std::ptr::eq(strip_collate(&term.expr), strip_parentheses(&term.expr))
-            || certainly_different(&resolved, &projection(i)?, &scopes)?
+            || certainly_different(&resolved, &output, &scopes)?
         {
             return Ok(false);
         }
@@ -3080,7 +3140,14 @@ impl<V: Vfs> Evaluator<'_, V> {
                         .chain(q.order_by.iter().map(|o| &o.expr))
                     {
                         let mut e = e.clone();
-                        expand_aliases(&mut e, &fields, &projections, &plan.fields, &scopes)?;
+                        expand_aliases(
+                            &mut e,
+                            &fields,
+                            &projections,
+                            &plan.fields,
+                            &scopes,
+                            false,
+                        )?;
                         mask |= self.expr_dependencies(&e, &scopes, depth + 1, origins)?;
                     }
                     mask |=
@@ -3397,7 +3464,7 @@ impl JoinCursor {
                                     false,
                                 )?,
                                 TableSource::Subquery(q) => {
-                                    let mut relation = eval.query(q, outer, false)?;
+                                    let mut relation = eval.source_query(q, outer, false)?;
                                     relation.make_source();
                                     relation
                                 }
