@@ -11,13 +11,22 @@ use std::sync::{LazyLock, Mutex};
 
 static LOCKED: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
-fn io(error: std::io::Error) -> Error {
-    let code = if error.kind() == std::io::ErrorKind::StorageFull {
-        ResultCode::Full
+// Errors carry the result code's fixed text, not the OS message (sqlite3ErrStr,
+// sqlite3.c:179755-179759). Only unixWrite reports ENOSPC as SQLITE_FULL
+// (sqlite3.c:41533-41539), and so does a write that makes no progress; sync, truncate and
+// delete failures are IOERR (41757, 41802, 44512).
+fn io(_error: std::io::Error) -> Error {
+    Error::new(ResultCode::IoErr, "disk I/O error")
+}
+fn io_write(error: std::io::Error) -> Error {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::WriteZero
+    ) {
+        Error::new(ResultCode::Full, "database or disk is full")
     } else {
-        ResultCode::IoErr
-    };
-    Error::new(code, error.to_string())
+        io(error)
+    }
 }
 fn busy() -> Error {
     Error::new(ResultCode::Busy, "database is locked")
@@ -55,7 +64,7 @@ impl Vfs for OsVfs {
             .create(options.create)
             .truncate(false)
             .open(path)
-            .map_err(|e| Error::new(ResultCode::CantOpen, e.to_string()))?;
+            .map_err(|_| Error::new(ResultCode::CantOpen, "unable to open database file"))?;
         let locked_path = if options.exclusive {
             let canonical = std::fs::canonicalize(path).map_err(io)?;
             let mut registry = LOCKED.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +119,7 @@ impl VfsFile for OsFile {
     }
     fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<()> {
         self.file.seek(SeekFrom::Start(offset)).map_err(io)?;
-        self.file.write_all(data).map_err(io)
+        self.file.write_all(data).map_err(io_write)
     }
     fn sync(&mut self) -> Result<()> {
         // Data and length must be durable; timestamps need not be. SQLite's
@@ -122,5 +131,51 @@ impl VfsFile for OsFile {
     }
     fn size(&mut self) -> Result<u64> {
         self.file.metadata().map(|m| m.len()).map_err(io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    fn os(kind: ErrorKind) -> std::io::Error {
+        std::io::Error::new(kind, "os detail")
+    }
+
+    #[test]
+    fn os_errors_carry_sqlite_codes_and_texts() {
+        // sqlite3ErrStr, sqlite3.c:179755-179759: the message is the result code's fixed text.
+        let ioerr = Error::new(ResultCode::IoErr, "disk I/O error");
+        // Only unixWrite turns ENOSPC into SQLITE_FULL (sqlite3.c:41533-41539); fsync, truncate
+        // and delete failures are IOERR whatever the errno (sqlite3.c:41757, 41802, 44512).
+        assert_eq!(io(os(ErrorKind::StorageFull)), ioerr);
+        assert_eq!(io(os(ErrorKind::Other)), ioerr);
+        assert_eq!(
+            io_write(os(ErrorKind::StorageFull)),
+            Error::new(ResultCode::Full, "database or disk is full")
+        );
+        assert_eq!(
+            io_write(os(ErrorKind::WriteZero)),
+            Error::new(ResultCode::Full, "database or disk is full")
+        );
+        assert_eq!(io_write(os(ErrorKind::Other)), ioerr);
+    }
+
+    #[test]
+    fn open_failure_is_cantopen_with_sqlite_text() {
+        let opts = OpenOptions {
+            create: true,
+            ..OpenOptions::default()
+        };
+        // A NUL byte makes every open fail, whatever exists on this machine.
+        let err = OsVfs
+            .open("mica-\0-x.db", opts)
+            .err()
+            .expect("a path with a NUL byte cannot be opened");
+        assert_eq!(
+            err,
+            Error::new(ResultCode::CantOpen, "unable to open database file")
+        );
     }
 }
