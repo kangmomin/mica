@@ -37,6 +37,12 @@ pub trait Vfs {
 
     /// Makes completed namespace operations (create, delete) in the directory of `path` durable.
     fn sync_dir(&self, path: &str) -> Result<()>;
+
+    /// The name under which this namespace opens `path` as a database. Pagers derive the journal
+    /// and WAL names from it, as SQLite derives them from xFullPathname (sqlite3.c:61462,
+    /// 61583-61599), so a database reached through a symbolic link shares its recovery files with
+    /// SQLite. There is no default: a VFS that wraps another must forward this call.
+    fn full_path(&self, path: &str) -> Result<String>;
 }
 
 /// An open file.
@@ -173,6 +179,10 @@ impl Vfs for MemoryVfs {
 
     fn sync_dir(&self, _path: &str) -> Result<()> {
         Ok(())
+    }
+
+    fn full_path(&self, path: &str) -> Result<String> {
+        Ok(path.to_owned())
     }
 }
 

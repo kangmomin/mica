@@ -532,6 +532,9 @@ impl Vfs for FaultVfs {
         }
         self.memory.sync_dir(path)
     }
+    fn full_path(&self, path: &str) -> Result<String> {
+        self.memory.full_path(path)
+    }
 }
 impl VfsFile for FaultFile {
     fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<usize> {
@@ -1222,6 +1225,9 @@ impl Vfs for RecoveryVfs {
     fn sync_dir(&self, path: &str) -> Result<()> {
         self.io.borrow_mut().event(path, "sync-dir")?;
         self.memory.sync_dir(path)
+    }
+    fn full_path(&self, path: &str) -> Result<String> {
+        self.memory.full_path(path)
     }
 }
 impl VfsFile for RecoveryFile {

@@ -11,5 +11,9 @@ publish.workspace = true
 mica-storage = { path = "../mica-storage" }
 mica-types = { path = "../mica-types" }
 
+# SQLite-compatible byte-range locks through nix's safe fcntl (this crate forbids unsafe code).
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs"] }
+
 [lints]
 workspace = true

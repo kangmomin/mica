@@ -29,6 +29,9 @@ impl Vfs for CountReads {
     fn sync_dir(&self, path: &str) -> Result<()> {
         self.inner.sync_dir(path)
     }
+    fn full_path(&self, path: &str) -> Result<String> {
+        self.inner.full_path(path)
+    }
 }
 impl VfsFile for CountFile {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize> {

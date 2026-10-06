@@ -179,8 +179,11 @@ impl<V: Vfs> TxnPager<V> {
         reserved: usize,
         cache_pages: usize,
     ) -> Result<Self> {
+        // sqlite3PagerOpen, sqlite3.c:61455-61495: every later name (journal, WAL,
+        // super-journal) derives from the full pathname, not the caller's spelling.
+        let path = vfs.full_path(path)?;
         let file = vfs.open(
-            path,
+            &path,
             OpenOptions {
                 create,
                 exclusive: true,
@@ -189,7 +192,7 @@ impl<V: Vfs> TxnPager<V> {
         let mut p = Self {
             vfs,
             file,
-            path: path.to_owned(),
+            path,
             page_size,
             reserved,
             cache_pages,
@@ -205,7 +208,7 @@ impl<V: Vfs> TxnPager<V> {
             poisoned: false,
             freelist_error: None,
         };
-        let wal = format!("{path}-wal");
+        let wal = format!("{}-wal", p.path);
         // Do not alter a potentially newer database before detecting its WAL.
         if p.vfs.exists(&wal)? && p.vfs.open(&wal, OpenOptions::default())?.size()? != 0 {
             return Err(Error::new(
@@ -274,6 +277,12 @@ impl<V: Vfs> TxnPager<V> {
     /// VFS path used by this handle, useful when closing and reopening it.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Gives up the pager but keeps its open database file, so a caller can reopen the same
+    /// database without closing the handle (and releasing the lock an exclusive handle holds).
+    pub fn into_file(self) -> V::File {
+        self.file
     }
 
     fn healthy(&self) -> Result<()> {

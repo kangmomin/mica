@@ -265,6 +265,8 @@ fn sqlite_reads_mica_geometry_overflow_and_deletions() {
                 .collect::<String>();
             let mut actual = actual.lines().collect::<Vec<_>>();
             actual.sort();
+            // The open pager holds the database's lock for its lifetime; SQLite needs it free.
+            drop(b);
             let reference = oracle(
                 &path,
                 "SELECT pageno,path,ncell,payload,unused,mx_payload FROM dbstat",
@@ -399,6 +401,9 @@ impl Vfs for CrashVfs {
     }
     fn sync_dir(&self, path: &str) -> mica_types::Result<()> {
         OsVfs.sync_dir(path)
+    }
+    fn full_path(&self, path: &str) -> mica_types::Result<String> {
+        OsVfs.full_path(path)
     }
 }
 impl VfsFile for CrashFile {

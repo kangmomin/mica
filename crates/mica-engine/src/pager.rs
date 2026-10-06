@@ -121,6 +121,15 @@ impl<V: Vfs> Vfs for DeferredVfs<V> {
     fn sync_dir(&self, path: &str) -> Result<()> {
         self.vfs.sync_dir(path)
     }
+    fn full_path(&self, path: &str) -> Result<String> {
+        // The reserved file's path was resolved when it was opened; resolving it again could
+        // name another file and break the handoff in `open`.
+        if path == self.path {
+            Ok(path.to_owned())
+        } else {
+            self.vfs.full_path(path)
+        }
+    }
 }
 
 pub(crate) fn database_error(error: crate::Error) -> crate::Error {
@@ -154,8 +163,10 @@ pub(crate) fn database_error(error: crate::Error) -> crate::Error {
 
 impl<V: Vfs> EnginePager<V> {
     pub(crate) fn new(vfs: V, path: &str, options: crate::OpenOptions) -> Result<Self> {
+        // sqlite3PagerOpen, sqlite3.c:61455-61495: the database is known by its full pathname.
+        let path = vfs.full_path(path)?;
         let mut file = vfs.open(
-            path,
+            &path,
             mica_storage::vfs::OpenOptions {
                 create: options.create,
                 exclusive: true,
@@ -185,7 +196,7 @@ impl<V: Vfs> EnginePager<V> {
         Ok(Self {
             source: DeferredVfs {
                 vfs: Rc::new(vfs),
-                path: path.into(),
+                path,
                 file: Rc::new(RefCell::new(Some(file))),
                 page_size,
             },
@@ -241,16 +252,11 @@ impl<V: Vfs> EnginePager<V> {
         if !empty {
             return Ok(false);
         }
-        self.inner = None;
-        if self.source.file.borrow().is_none() {
-            let file = self.source.vfs.open(
-                &self.source.path,
-                mica_storage::vfs::OpenOptions {
-                    create: self.options.create,
-                    exclusive: true,
-                },
-            )?;
-            *self.source.file.borrow_mut() = Some(file);
+        // Keep the reserved file, and the lock an exclusive handle holds for the connection's
+        // lifetime: closing and reopening it would let another connection change the database
+        // this connection has already read.
+        if let Some(pager) = self.inner.take() {
+            *self.source.file.borrow_mut() = Some(pager.into_file().file);
         }
         self.source.page_size = size as usize;
         self.options.page_size = size;
