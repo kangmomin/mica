@@ -407,6 +407,9 @@ pub(crate) fn explicit_collation(expr: &Expr) -> Result<Option<Collation>> {
             // propagates through expression operands and function arguments,
             // but not through a SELECT, aggregate ORDER BY, or FILTER.
             ExprKind::Function(f) => pending.extend(f.args.iter().rev()),
+            // parse.y, sqlite3.c:175433-175443: BETWEEN takes EP_Collate from its left operand
+            // only; the bounds are attached without propagating theirs.
+            ExprKind::Between { expr, .. } => pending.push(expr),
             ExprKind::Pattern {
                 expr,
                 pattern,

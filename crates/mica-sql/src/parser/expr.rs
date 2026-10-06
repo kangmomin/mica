@@ -142,9 +142,58 @@ impl Parser<'_> {
                     self.expect(")")?;
                     InSet::Select(Box::new(select))
                 } else {
-                    let list = self.expr_list(true)?;
+                    let mut list = self.expr_list(true)?;
                     self.expect(")")?;
-                    InSet::List(list)
+                    if let [element] = list.as_mut_slice() {
+                        // parse.y, sqlite3.c:175462-175471: one element that is constant before name
+                        // resolution makes `left == +element`; a subquery makes IN (SELECT ...).
+                        let span = Span {
+                            start,
+                            end: self.last_end,
+                        };
+                        if parse_constant(element, false) && !matches!(left.kind, ExprKind::Row(_)) {
+                            let element = list.remove(0);
+                            let plus = make(
+                                ExprKind::Unary {
+                                    op: UnaryOp::Plus,
+                                    expr: Box::new(element),
+                                },
+                                span,
+                            )?;
+                            let equal = ExprKind::Binary {
+                                op: BinaryOp::Eq,
+                                left: Box::new(left),
+                                right: Box::new(plus),
+                            };
+                            let kind = if negated {
+                                ExprKind::Unary {
+                                    op: UnaryOp::Not,
+                                    expr: Box::new(make(equal, span)?),
+                                }
+                            } else {
+                                equal
+                            };
+                            return make(kind, span);
+                        }
+                        let mut item = &list[0];
+                        while let ExprKind::Parenthesized(inner) = &item.kind {
+                            item = inner;
+                        }
+                        if matches!(item.kind, ExprKind::Subquery(_)) {
+                            let mut item = list.remove(0);
+                            while let ExprKind::Parenthesized(inner) = item.kind {
+                                item = *inner;
+                            }
+                            let ExprKind::Subquery(select) = item.kind else {
+                                unreachable!("checked above")
+                            };
+                            InSet::Select(select)
+                        } else {
+                            InSet::List(list)
+                        }
+                    } else {
+                        InSet::List(list)
+                    }
                 }
             } else {
                 let table = self.qualified_name()?;
@@ -558,6 +607,71 @@ impl Parser<'_> {
     }
 }
 
+/// sqlite3ExprIsConstant before name resolution (exprIsConst, sqlite3.c:110786-110800, walked in the
+/// order of sqlite3WalkExprNN, 105935-105966): whether `expr` is constant, stopping at the first node
+/// that is not. Unquoted TRUE and FALSE visited on the way become truth values even if a column has
+/// that name (sqlite3ExprIdToTrueFalse, 110634-110645), and stay converted when a later node fails.
+fn parse_constant(expr: &mut Expr, under_and: bool) -> bool {
+    match &mut expr.kind {
+        ExprKind::BooleanName { value, .. } => {
+            let value = *value;
+            expr.kind = ExprKind::Literal(if value {
+                Literal::Boolean(true)
+            } else if under_and {
+                // The AND above was built before this conversion, so SQLite never folds it
+                // (sqlite3ExprAnd, 109471-109488). A REAL zero is false to the AND but is not
+                // the integer zero or FALSE literal that known_false and constant_false fold.
+                Literal::Number("0.0".into())
+            } else {
+                Literal::Boolean(false)
+            });
+            true
+        }
+        ExprKind::Identifier(_)
+        | ExprKind::Function(_)
+        | ExprKind::Pattern { .. }
+        | ExprKind::Binary {
+            op: BinaryOp::JsonExtract | BinaryOp::JsonExtractText,
+            ..
+        }
+        | ExprKind::Literal(Literal::CurrentTime(_))
+        | ExprKind::Subquery(_)
+        | ExprKind::Exists(_) => false,
+        ExprKind::Literal(_) | ExprKind::Parameter(_) | ExprKind::Raise { .. } => true,
+        ExprKind::Parenthesized(e) => parse_constant(e, under_and),
+        ExprKind::Binary { op, left, right } => {
+            let and = *op == BinaryOp::And;
+            parse_constant(left, and) && parse_constant(right, and)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Collate { expr: e, .. }
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::IsNull { expr: e, .. } => parse_constant(e, false),
+        ExprKind::Between {
+            expr: e, low, high, ..
+        } => parse_constant(e, false) && parse_constant(low, false) && parse_constant(high, false),
+        ExprKind::Case {
+            operand,
+            branches,
+            else_expr,
+        } => {
+            operand.as_deref_mut().is_none_or(|e| parse_constant(e, false))
+                && branches
+                    .iter_mut()
+                    .all(|(when, then)| parse_constant(when, false) && parse_constant(then, false))
+                && else_expr.as_deref_mut().is_none_or(|e| parse_constant(e, false))
+        }
+        ExprKind::Row(list) => list.iter_mut().all(|e| parse_constant(e, false)),
+        ExprKind::In { expr: e, set, .. } => {
+            parse_constant(e, false)
+                && match set {
+                    InSet::List(list) => list.iter_mut().all(|e| parse_constant(e, false)),
+                    InSet::Select(_) | InSet::Table(_) => false,
+                }
+        }
+    }
+}
+
 fn known_false(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Literal(Literal::Boolean(false)) => true,
@@ -615,11 +729,12 @@ fn make(kind: ExprKind, span: Span) -> Result<Expr> {
 
 fn height(expr: &Expr) -> usize {
     let child = match &expr.kind {
+        // parse.y rule 177, sqlite3.c:175209-175210: parentheses make no node.
+        ExprKind::Parenthesized(expr) => return height(expr),
         ExprKind::Unary { expr, .. }
         | ExprKind::Collate { expr, .. }
         | ExprKind::IsNull { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::Parenthesized(expr) => height(expr),
+        | ExprKind::Cast { expr, .. } => height(expr),
         ExprKind::Binary { left, right, .. } => height(left).max(height(right)),
         ExprKind::Between {
             expr, low, high, ..

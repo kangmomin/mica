@@ -227,7 +227,11 @@ impl<V: Vfs> Evaluator<'_, V> {
                         return Ok(Some(item));
                     }
                     let mut right_meta = self.expression_metadata(item, scopes)?;
+                    // sqlite3ExprCodeIN, sqlite3.c:112115-112141: every element is compared with
+                    // the left operand's collation only.
                     right_meta.affinity = None;
+                    right_meta.collation = None;
+                    right_meta.explicit_collation = false;
                     let comparison = comparison(
                         BinaryOp::Eq,
                         &left,
@@ -437,7 +441,11 @@ impl<V: Vfs> Evaluator<'_, V> {
                 for e in list {
                     let v = cached(cache, e)?;
                     let mut meta = self.expression_metadata(e, scopes)?;
+                    // sqlite3ExprCodeIN and sqlite3FindInIndex, sqlite3.c:112115-112141,
+                    // 111779-111782: the left operand's collation only.
                     meta.affinity = None;
+                    meta.collation = None;
+                    meta.explicit_collation = false;
                     values.push((v, meta));
                 }
                 let mut answer = Some(false);
