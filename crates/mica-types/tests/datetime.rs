@@ -130,3 +130,25 @@ fn strftime_preserves_bytes_and_enforces_length_limit() {
         Value::Null
     );
 }
+
+#[test]
+fn nonfinite_fractional_time_modifiers_keep_signed_remainders() {
+    // O2 command for each generated sign/length:
+    // TZ=UTC sqlite3 :memory: "SELECT datetime('2000-01-01',
+    // '<sign>00:00:00.<digits>', 'subsec');"
+    // sqlite3.c:24383,25044-25053: the nonfinite cast becomes INT64_MIN,
+    // then the time modifier takes its signed remainder before range checking.
+    for n in 15..=400 {
+        for (sign, finite, nonfinite) in [
+            ('+', "2000-01-01 00:00:01.000", "1999-12-31 16:47:04.192"),
+            ('-', "1999-12-31 23:59:59.000", "2000-01-01 07:12:55.808"),
+        ] {
+            let modifier = format!("{sign}00:00:00.{}", "9".repeat(n));
+            assert_eq!(
+                call("datetime", &["2000-01-01", &modifier, "subsec"]),
+                Value::text(if n <= 308 { finite } else { nonfinite }),
+                "{sign}, {n} digits"
+            );
+        }
+    }
+}

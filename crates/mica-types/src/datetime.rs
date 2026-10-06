@@ -42,6 +42,35 @@ const DAY_MS: i64 = 86_400_000;
 const UNIX_EPOCH_MS: i64 = 210_866_760_000_000;
 const MAX_JD: i64 = 464_269_060_799_999;
 
+// date.c uses C casts, whose out-of-range/nonfinite behavior is undefined by C.
+// The pinned O2 SQLite 3.45.1 x86-64 gcc build uses the integer-indefinite value
+// (INT64_MIN / INT32_MIN). Rust's `as` saturates instead. Reproduce O2 explicitly,
+// including on wasm. Upper bounds are exclusive: i64::MAX as f64 is 2^63.
+// Observable cast sites include computeJD (sqlite3.c:24383), modifier remainders
+// (25044-25053) and the time/datetime character extraction (25229,25282).
+fn c_cast_f64_to_i64(value: f64) -> i64 {
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+        value as i64
+    } else {
+        i64::MIN
+    }
+}
+fn c_cast_f64_to_i32(value: f64) -> i32 {
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&value) {
+        value as i32
+    } else {
+        i32::MIN
+    }
+}
+
+// date/time/datetime extract characters with signed division and remainder,
+// not decimal formatting (sqlite3.c:25213-25249,25275-25299,25321-25331).
+// Negative HMS fields after an extreme clock wraps deliberately yield ASCII
+// punctuation. The remainder is -9..=9, so the character is always valid ASCII.
+fn digit(value: i32, divisor: i32) -> char {
+    char::from((i32::from(b'0') + (value / divisor) % 10) as u8)
+}
+
 // sqlite3.c:24170–24187. Parsed civil fields must not be normalized eagerly.
 #[derive(Clone, Copy, Default, Debug)]
 struct DateTime {
@@ -135,9 +164,7 @@ impl DateTime {
         } else {
             (2000, 1, 1)
         };
-        if !(-4713..=9999).contains(&y) || self.raw_s || !self.s.is_finite() {
-            // C's non-finite cast cannot be reproduced with Rust's saturating cast.
-            // It produces an invalid JD in O2, hence NULL (e.g. 309 fractional 9s).
+        if !(-4713..=9999).contains(&y) || self.raw_s {
             self.fail();
             return;
         }
@@ -149,14 +176,15 @@ impl DateTime {
         let b = 2 - a + a / 4;
         let x1 = 36525 * (y + 4716) / 100;
         let x2 = 306001 * (m + 1) / 10000;
-        self.jd = ((f64::from(x1 + x2 + d + b) - 1524.5) * 86400000.0) as i64;
+        self.jd = c_cast_f64_to_i64((f64::from(x1 + x2 + d + b) - 1524.5) * 86400000.0);
         self.valid_jd = true;
         if self.valid_hms {
-            self.jd += i64::from(self.h) * 3600000
-                + i64::from(self.m) * 60000
-                + (self.s * 1000.0 + 0.5) as i64;
+            self.jd = self.jd.wrapping_add(
+                (i64::from(self.h) * 3600000 + i64::from(self.m) * 60000)
+                    .wrapping_add(c_cast_f64_to_i64(self.s * 1000.0 + 0.5)),
+            );
             if self.valid_tz {
-                self.jd -= i64::from(self.tz) * 60000;
+                self.jd = self.jd.wrapping_sub(i64::from(self.tz) * 60000);
                 self.clear_ymd_hms_tz();
             }
         }
@@ -175,13 +203,13 @@ impl DateTime {
             return;
         } else {
             let z = ((self.jd + 43200000) / DAY_MS) as i32;
-            let a = ((f64::from(z) - 1867216.25) / 36524.25) as i32;
+            let a = c_cast_f64_to_i32((f64::from(z) - 1867216.25) / 36524.25);
             let a = z + 1 + a - a / 4;
             let b = a + 1524;
-            let c = ((f64::from(b) - 122.1) / 365.25) as i32;
+            let c = c_cast_f64_to_i32((f64::from(b) - 122.1) / 365.25);
             let d = 36525 * (c & 32767) / 100;
-            let e = (f64::from(b - d) / 30.6001) as i32;
-            let x1 = (30.6001 * f64::from(e)) as i32;
+            let e = c_cast_f64_to_i32(f64::from(b - d) / 30.6001);
+            let x1 = c_cast_f64_to_i32(30.6001 * f64::from(e));
             self.d = b - d - x1;
             self.month = if e < 14 { e - 1 } else { e - 13 };
             self.y = if self.month > 2 { c - 4716 } else { c - 4715 };
@@ -323,7 +351,7 @@ impl DateTime {
         self.s = r;
         self.raw_s = true;
         if (0.0..5373484.5).contains(&r) {
-            self.jd = (r * 86400000.0 + 0.5) as i64;
+            self.jd = c_cast_f64_to_i64(r * 86400000.0 + 0.5);
             self.valid_jd = true;
         }
     }
@@ -388,7 +416,7 @@ impl DateTime {
         } else if (-210866760000.0..=253402300799.0).contains(&self.s) {
             let r = self.s * 1000.0 + 210866760000000.0;
             self.clear_ymd_hms_tz();
-            self.jd = (r + 0.5) as i64;
+            self.jd = c_cast_f64_to_i64(r + 0.5);
             self.valid_jd = true;
             self.raw_s = false;
         }
@@ -424,7 +452,7 @@ impl DateTime {
                 return Ok(false);
             }
             self.clear_ymd_hms_tz();
-            self.jd = (r + 0.5) as i64;
+            self.jd = c_cast_f64_to_i64(r + 0.5);
             self.valid_jd = true;
             self.raw_s = false;
             return Ok(true);
@@ -468,19 +496,22 @@ impl DateTime {
             .is_some_and(|s| s.eq_ignore_ascii_case(b"weekday "))
         {
             let r = parse_real(&z[8..]);
-            if r.kind <= 0 || !(0.0..7.0).contains(&r.value) || r.value != (r.value as i32) as f64 {
+            if r.kind <= 0
+                || !(0.0..7.0).contains(&r.value)
+                || r.value != f64::from(c_cast_f64_to_i32(r.value))
+            {
                 return Ok(false);
             }
             self.compute_ymd_hms();
             self.valid_tz = false;
             self.valid_jd = false;
             self.compute_jd();
-            let n = r.value as i64;
-            let mut day = ((self.jd + 129600000) / DAY_MS) % 7;
+            let n = c_cast_f64_to_i64(r.value);
+            let mut day = (self.jd.wrapping_add(129600000) / DAY_MS) % 7;
             if day > n {
                 day -= 7;
             }
-            self.jd += (n - day) * DAY_MS;
+            self.jd = self.jd.wrapping_add((n - day) * DAY_MS);
             self.clear_ymd_hms_tz();
             return Ok(true);
         }
@@ -589,10 +620,7 @@ impl DateTime {
                 return false;
             }
             tx.compute_jd();
-            if tx.is_error {
-                return false;
-            }
-            tx.jd -= 43200000;
+            tx.jd = tx.jd.wrapping_sub(43200000);
             tx.jd -= (tx.jd / DAY_MS) * DAY_MS;
             if z0 == b'-' {
                 tx.jd = -tx.jd;
@@ -631,21 +659,21 @@ impl DateTime {
             if name == b"month" || name == b"year" {
                 self.compute_ymd_hms();
                 if name == b"month" {
-                    self.month += r as i32;
+                    self.month += c_cast_f64_to_i32(r);
                     self.normalize_month();
                 } else {
-                    self.y += r as i32;
+                    self.y += c_cast_f64_to_i32(r);
                 }
                 self.valid_jd = false;
-                r -= f64::from(r as i32);
+                r -= f64::from(c_cast_f64_to_i32(r));
             }
             self.compute_jd();
             // date.c:25095 can accumulate more than i64 across modifiers. Use
             // explicit two's-complement arithmetic, then isDate's final range
             // check, preserving O2 without debug-build overflow panics.
-            self.jd = self
-                .jd
-                .wrapping_add((r * 1000.0 * f64::from(multiplier) + rounder) as i64);
+            self.jd = self.jd.wrapping_add(c_cast_f64_to_i64(
+                r * 1000.0 * f64::from(multiplier) + rounder,
+            ));
             ok = true;
             break;
         }
@@ -662,27 +690,43 @@ impl DateTime {
         self.month -= x * 12;
     }
     fn date_text(&self) -> String {
+        let y = self.y.wrapping_abs();
         format!(
-            "{}{:04}-{:02}-{:02}",
+            "{}{}{}{}{}-{}{}-{}{}",
             if self.y < 0 { "-" } else { "" },
-            self.y.abs(),
-            self.month,
-            self.d
+            digit(y, 1000),
+            digit(y, 100),
+            digit(y, 10),
+            digit(y, 1),
+            digit(self.month, 10),
+            digit(self.month, 1),
+            digit(self.d, 10),
+            digit(self.d, 1),
         )
     }
     fn time_text(&self) -> String {
+        let mut text = format!(
+            "{}{}:{}{}:",
+            digit(self.h, 10),
+            digit(self.h, 1),
+            digit(self.m, 10),
+            digit(self.m, 1),
+        );
         if self.use_subsec {
-            let s = (self.s * 1000.0 + 0.5) as i32;
-            format!(
-                "{:02}:{:02}:{:02}.{:03}",
-                self.h,
-                self.m,
-                s / 1000,
-                s % 1000
-            )
+            let s = c_cast_f64_to_i32(self.s * 1000.0 + 0.5);
+            text.extend([
+                digit(s, 10000),
+                digit(s, 1000),
+                '.',
+                digit(s, 100),
+                digit(s, 10),
+                digit(s, 1),
+            ]);
         } else {
-            format!("{:02}:{:02}:{:02}", self.h, self.m, self.s as i32)
+            let s = c_cast_f64_to_i32(self.s);
+            text.extend([digit(s, 10), digit(s, 1)]);
         }
+        text
     }
 }
 
@@ -838,8 +882,8 @@ fn strftime(fmt: &[u8], x: DateTime, limit: usize) -> Result<Value> {
                         (x.jd / 1000 - UNIX_EPOCH_MS / 1000).to_string()
                     }
                 }
-                b'S' => format!("{:02}", x.s as i32),
-                b'T' => format!("{:02}:{:02}:{:02}", x.h, x.m, x.s as i32),
+                b'S' => format!("{:02}", c_cast_f64_to_i32(x.s)),
+                b'T' => format!("{:02}:{:02}:{:02}", x.h, x.m, c_cast_f64_to_i32(x.s)),
                 b'u' | b'w' => {
                     let mut day = ((x.jd + 129600000) / DAY_MS) % 7;
                     if day == 0 && cf == b'u' {

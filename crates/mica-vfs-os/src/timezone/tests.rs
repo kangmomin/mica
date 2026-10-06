@@ -120,7 +120,9 @@ fn fixed(version: u8, offset: i32) -> Vec<u8> {
     fixture(version, &[(offset, false)], &[], &[], "", false)
 }
 fn hour(cache: &mut TzCache, tz: Option<&str>, dir: Option<&str>) -> Result<u8> {
-    cache.local_time(tz, dir, 946684800).map(|t| t.hour)
+    cache
+        .local_time(tz.map(OsStr::new), dir.map(OsStr::new), 946684800)
+        .map(|t| t.hour)
 }
 fn modified(path: &str, nanos: u64) {
     File::options()
