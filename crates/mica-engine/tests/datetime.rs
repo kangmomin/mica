@@ -375,3 +375,125 @@ fn interleaved_prepared_statements_keep_independent_time() {
     assert_eq!(a.column(0).unwrap().to_owned(), Value::text("2000-01-03"));
     assert_eq!(b.column(0).unwrap().to_owned(), Value::text("2000-01-02"));
 }
+
+#[test]
+fn statement_paths_share_clock_without_describe_reads() {
+    // O2 counting-VFS commands: compile scratch/cr1/clock-o2.c against the
+    // pinned oracle/o2build/libsqlite3.a, then for each SQL case below run
+    // TZ=UTC target/cr1-edge-validation/clock-replay-o2 <
+    // target/cr1-edge-validation/clock-<case>.txt (ctas, insert-select, update,
+    // delete, insert-values, values, view, limit). Commands: clock 0; exec setup;
+    // reads; prep 0 SQL; reads; step 0 until done; reads; query stored rows.
+    // O2 reads 0 during setup/prepare, 1 during execution, and none to read back.
+    // Its injected clock advances by a day per read, starting at 2000-01-01.
+    let timestamp = Value::text("2000-01-01 00:00:00");
+    for (sql, check, expected) in [
+        (
+            "CREATE TABLE copied AS SELECT datetime('now') AS d FROM source",
+            "SELECT d FROM copied",
+            vec![vec![timestamp.clone()]; 2],
+        ),
+        (
+            "INSERT INTO target SELECT datetime('now') FROM source",
+            "SELECT x FROM target",
+            vec![vec![timestamp.clone()]; 2],
+        ),
+        (
+            "UPDATE source SET x=datetime('now') WHERE date('now')='2000-01-01'",
+            "SELECT x FROM source",
+            vec![vec![timestamp.clone()]; 2],
+        ),
+        (
+            "DELETE FROM source WHERE datetime('now')='2000-01-01 00:00:00' AND date('now') IS NOT NULL",
+            "SELECT count(*) FROM source",
+            vec![vec![Value::Integer(0)]],
+        ),
+        (
+            "INSERT INTO target VALUES(datetime('now')),(datetime('now'))",
+            "SELECT x FROM target",
+            vec![vec![timestamp.clone()]; 2],
+        ),
+        // Multiple VALUES rows in INSERT share one O2 step. A top-level
+        // multi-row VALUES can span steps (plan Rejected Decision 1).
+        (
+            "VALUES(datetime('now'),datetime('now'))",
+            "",
+            vec![vec![timestamp.clone(), timestamp.clone()]],
+        ),
+        (
+            "SELECT d,(SELECT d FROM clock_view) FROM clock_view",
+            "",
+            vec![vec![timestamp.clone(), timestamp.clone()]],
+        ),
+        (
+            "SELECT x FROM source LIMIT (SELECT unixepoch('now') % 2 + 1)",
+            "",
+            vec![vec![Value::Integer(1)]],
+        ),
+    ] {
+        let reads = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&reads);
+        let db = Connection::open_in_memory_with(MemoryVfs::new().with_clock(move || {
+            let n = counter.get();
+            counter.set(n + 1);
+            Ok(211_813_444_800_000 + n * 86_400_000)
+        }))
+        .unwrap();
+        rows(&db, "CREATE TABLE source(x); INSERT INTO source VALUES(1),(2); CREATE TABLE target(x); CREATE TABLE empty(x); CREATE VIEW clock_view AS SELECT datetime('now') AS d;").unwrap();
+        assert_eq!(reads.get(), 0, "setup: {sql}");
+        let (mut statement, _) = db.prepare(sql).unwrap().unwrap();
+        assert_eq!(reads.get(), 0, "prepare/describe: {sql}");
+        let mut got = Vec::new();
+        while statement.step().unwrap() == Step::Row {
+            got.push(
+                (0..statement.column_count())
+                    .map(|i| statement.column(i).unwrap().to_owned())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(reads.get(), 1, "execution/describe: {sql}");
+        if !check.is_empty() {
+            assert!(got.is_empty(), "{sql}");
+            got = rows(&db, check).unwrap();
+        }
+        assert_eq!(got, expected, "{sql}");
+        assert_eq!(reads.get(), 1, "read back: {sql}");
+    }
+}
+
+#[test]
+fn unused_datetime_paths_do_not_read_clock() {
+    // O2 counting-VFS command as above, with clock-{coalesce,case-then,case-else,
+    // where,empty}.txt: reads stay 0 after prepare and every step. The values
+    // below were also checked with the pinned sqlite3 :memory: "<SQL>".
+    for (sql, expected) in [
+        (
+            "SELECT coalesce(1,datetime('now'))",
+            vec![vec![Value::Integer(1)]],
+        ),
+        (
+            "SELECT CASE WHEN 1 THEN 'fixed' ELSE datetime('now') END",
+            vec![vec![Value::text("fixed")]],
+        ),
+        (
+            "SELECT CASE WHEN 0 THEN datetime('now') ELSE 'fixed' END",
+            vec![vec![Value::text("fixed")]],
+        ),
+        ("SELECT 1 WHERE 0 AND datetime('now')", vec![]),
+        ("SELECT datetime('now') FROM empty", vec![]),
+    ] {
+        let reads = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&reads);
+        let db = Connection::open_in_memory_with(MemoryVfs::new().with_clock(move || {
+            counter.set(counter.get() + 1);
+            Ok(211_813_444_800_000)
+        }))
+        .unwrap();
+        rows(&db, "CREATE TABLE empty(x)").unwrap();
+        let (statement, _) = db.prepare(sql).unwrap().unwrap();
+        assert_eq!(reads.get(), 0, "prepare/describe: {sql}");
+        drop(statement);
+        assert_eq!(rows(&db, sql).unwrap(), expected, "{sql}");
+        assert_eq!(reads.get(), 0, "execution/describe: {sql}");
+    }
+}

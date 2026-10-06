@@ -91,6 +91,30 @@ CREATE TABLE changes_marker(x); INSERT INTO changes_marker VALUES(1);
 UPDATE check_update SET x=x;
 -- O2: Runtime error: non-deterministic use of date() in a CHECK constraint.
 
+-- E2: UPDATE only maintains expression indexes affected by updated columns.
+-- O2 command: /workspace/best-of-opus-5.5-opus/oracle/o2build/sqlite3 -batch
+-- :memory: < tests/pending/datetime_eval_paths.sql
+-- A writable-schema fixture is necessary to store 'now' under a date(x) index.
+-- To compare Mica, run the setup through schema_version below with O2 on a
+-- file DB, reopen a copy in each shell, then run just the UPDATE/SELECT probes.
+-- Reloading via schema_version (or reopening) makes both shells see date(x).
+CREATE TABLE index_update(x,y);
+INSERT INTO index_update VALUES('now',1);
+CREATE INDEX unrelated_date ON index_update(date('2000-01-01'));
+.dbconfig defensive off
+PRAGMA writable_schema=ON;
+UPDATE sqlite_schema SET sql='CREATE INDEX unrelated_date ON index_update(date(x))' WHERE name='unrelated_date';
+PRAGMA writable_schema=OFF;
+PRAGMA schema_version=4242;
+.dbconfig defensive on
+UPDATE index_update SET y=2;
+SELECT x,y FROM index_update NOT INDEXED;
+-- O2: now|2, without evaluating date(x); Mica reports the index purity error
+-- and leaves now|1. The same base defect occurs with abs(x) at i64::MIN.
+-- Read the table directly, since this fixture deliberately rewrites the index.
+UPDATE index_update SET x=x;
+-- O2: Runtime error: non-deterministic use of date() in an index.
+
 -- U2a: a constant term after the rowid does not require sorting extra rows.
 CREATE TABLE ordered(id INTEGER PRIMARY KEY,a);
 INSERT INTO ordered VALUES(1,1),(2,-9223372036854775808);

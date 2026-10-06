@@ -66,10 +66,40 @@ CREATE INDEX date_index ON indexed(date(x));
 INSERT INTO indexed VALUES('2000-01-01');
 INSERT INTO indexed VALUES('now');
 SELECT * FROM indexed;
+-- O2 = /workspace/best-of-opus-5.5-opus/oracle/o2build/sqlite3
+-- O2 command: O2 -batch :memory: < tests/sql/114_datetime_constraints.sql
+-- UPDATE and a colliding REPLACE each report "non-deterministic use of date()
+-- in an index"; after each failure the row remains 1|2000-01-01.
+UPDATE indexed SET x='now';
+SELECT rowid,x FROM indexed;
+INSERT OR REPLACE INTO indexed(rowid,x) VALUES(1,'now');
+SELECT rowid,x FROM indexed;
 DROP INDEX date_index;
 CREATE INDEX partial_date ON indexed(x) WHERE date(x) IS NOT NULL;
 INSERT INTO indexed VALUES('now');
+-- The same O2 command gives the same errors/unchanged row for a partial WHERE.
+UPDATE indexed SET x='now';
+SELECT rowid,x FROM indexed;
+INSERT OR REPLACE INTO indexed(rowid,x) VALUES(1,'now');
+SELECT rowid,x FROM indexed;
 DROP INDEX partial_date;
 CREATE INDEX constant_date ON indexed(date('now'));
 SELECT * FROM indexed;
 CREATE TABLE normal_default(x DEFAULT (date('now'))); INSERT INTO normal_default DEFAULT VALUES; SELECT typeof(x),length(x) FROM normal_default; DELETE FROM normal_default;
+
+-- Same O2 command: UPDATE reports "non-deterministic use of date() in a CHECK
+-- constraint" and leaves 2000-01-01 in the table.
+CREATE TABLE check_update(x CHECK(date(x)));
+INSERT INTO check_update VALUES('2000-01-01');
+UPDATE check_update SET x='now';
+SELECT x FROM check_update;
+-- CHECKs run in declaration order: the middle purity error wins over x<100.
+-- O2 reports that purity error for (200,'now'), "CHECK constraint failed: x>0"
+-- for (0,'now'), and "CHECK constraint failed: x<100" for (200,'2000-01-01').
+-- Both counts stay zero.
+CREATE TABLE check_order(x,y,CHECK(x>0),CHECK(date(y)),CHECK(x<100));
+INSERT INTO check_order VALUES(200,'now');
+SELECT count(*) FROM check_order;
+INSERT INTO check_order VALUES(0,'now');
+INSERT INTO check_order VALUES(200,'2000-01-01');
+SELECT count(*) FROM check_order;

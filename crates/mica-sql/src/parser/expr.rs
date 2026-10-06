@@ -403,10 +403,12 @@ impl Parser<'_> {
                     };
                     // Check before AND's integer-zero folding can discard this
                     // call (sqlite3.c:109471–109487, SQLITE_LIMIT_FUNCTION_ARG).
+                    // SQLite's %T prints the original token, including its
+                    // delimiters, rather than the dequoted name (109515).
                     if args.len() > 127 {
                         return Err(error(format!(
                             "too many arguments on function {}",
-                            name.value
+                            token.text
                         )));
                     }
                     let order_by = if self.eat("ORDER")? {

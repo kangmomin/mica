@@ -897,7 +897,10 @@ fn strftime(fmt: &[u8], x: DateTime, limit: usize) -> Result<Value> {
             };
             s.into_bytes()
         };
-        if text.len() > limit.saturating_sub(out.len()) {
+        // StrAccum reserves a NUL byte (sqlite3.c:31766-31772). Small O2
+        // limits also depend on allocation rounding; Mica's only real limit
+        // is the fixed default 1,000,000,000, a multiple of eight.
+        if text.len() >= limit.saturating_sub(out.len()) {
             overflow = true;
         }
         if !overflow {
