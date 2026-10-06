@@ -12,7 +12,7 @@ scripts and holdout cases are never edited to make a change pass.
 | 1 | Corpus conformance | A1 | **done** — 622/622 files, 5,939,879 records, no crash or timeout | keep it clean | `scripts/slt.sh` clean on all 622 files |
 | 2 | Robustness | D7 | in progress — smoke runs: 1,500 batches of mutated SQL and 2,050 damaged database files, no panic; an independent review (79,800 damaged files, 11,358 writes on mutated files, 939,043 SQL inputs) found no panic, hang or memory exhaustion, and none of its 14 findings reproduces any more (schema loading as `sqlite3InitCallback` does it, SQLite's record length limit, header version/format/encoding checks, an evaluator linear in IN-list and CASE size, the shell's non-UTF-8 input, SQLite's logical `integrity_check`); three only in part: statements with non-UTF-8 bytes are refused (also when the bytes are inside a comment) where SQLite runs them, and large values use about four times their size in memory | SQL byte-string and database-file mutation campaigns, process-isolated | no panic and no timeout over 10 seeds × (100k SQL inputs + 10k files) |
 | 3 | SQL surface (frozen scope) | §5 In | mostly done — triggers (also recursive), TEMP schema, REINDEX, `IN ()`, `PRAGMA index_xinfo`/`table_xinfo`, `AUTOINCREMENT`, foreign-key declarations checked as SQLite checks them, writable `user_version`/`schema_version`/`page_size`/`recursive_triggers`, `integrity_check`/`quick_check` arguments, SQLite's column limits; three independent differential reviews (SQL, API/PRAGMA/TEMP, robustness) triaged and fixed | `PRAGMA optimizer`, `EXPLAIN QUERY PLAN` | the corpus's trigger/view/reindex records (done), conflict-resolution matrix with triggers |
-| 4 | Durability | B1–B5 | started — DELETE journal with FULL sync, hot-journal recovery both ways, page images checked by O2 after every operation; an independent review re-ran 80,363 crash points (process kill, torn writes, three power-loss models, crashes during recovery) on the fixed tree with no defect | SQLite-compatible file locking (POSIX byte-range locks need `fcntl`, i.e. `unsafe` code or a dependency in `mica-vfs-os` — a policy decision); crash-point harness in the repository (the independent review's harness is not part of the repository); the TRUNCATE, PERSIST, MEMORY and OFF journal modes (today a request to change the mode returns the unchanged mode, which is SQLite's answer when it cannot change it); WAL (frames, checksums, salts, checkpoints, recovery, reading SQLite's `-wal`); schema formats 1–4; independent format checker; OS syscall trace check | Mica's and SQLite's recoveries of every crash image agree with the model; WAL golden vectors |
+| 4 | Durability | B1–B5 | started — DELETE journal with FULL sync, hot-journal recovery both ways, page images checked by O2 after every operation, SQLite-compatible file locks (SQLite and Mica refuse a database the other has open); an independent review re-ran 80,363 crash points (process kill, torn writes, three power-loss models, crashes during recovery) on the fixed tree with no defect | SQLite's lock levels (SHARED for readers, RESERVED/PENDING/EXCLUSIVE only while writing) and a busy timeout — Mica holds the writer's lock for a connection's lifetime; crash-point harness in the repository (the independent review's harness is not part of the repository); the TRUNCATE, PERSIST, MEMORY and OFF journal modes (today a request to change the mode returns the unchanged mode, which is SQLite's answer when it cannot change it); WAL (frames, checksums, salts, checkpoints, recovery, reading SQLite's `-wal`); schema formats 1–4; independent format checker; OS syscall trace check | Mica's and SQLite's recoveries of every crash image agree with the model; WAL golden vectors |
 | 5 | Optimizer | A6, A7, E1 | baseline only — deterministic join scheduler, rowid/index lookups, cached uncorrelated subqueries | index access paths (prefix equality + range, IN multi-seek, OR, covering), join ordering, sort elimination, `EXPLAIN QUERY PLAN` | on/off equivalence over the corpus; each `select5` query ≤ 100 ms |
 | 6 | Generated differential testing | A2–A5 | started — 4,000,000 random constant expressions against O2 | statement-history and expression generators through the engine, with oracle-side admission and triage; harness mutation probes; semantic matrices | 1,000,000 statements and 1,000,000 expressions without a mismatch; every probe detected |
 | 7 | Performance | C1, C2 | storage targets met; corpus ≈ 4× SQLite's time; the catalog is no longer reloaded after DML and keywords are found by binary search (100k-`INSERT` transaction 3.3 s → 0.7–1.4 s, SQLite 0.11–0.19 s) | cursor-driven scans and row-at-a-time results (memory ∝ table size today, see below), planner (package 5) for the 1000-row `index/*` files (10–13×), executor hot paths (per-row LIKE/GLOB pattern compilation), SQLite's `balance_quick` for appends (files written by ordered appends are ≈1.9× larger than SQLite's, though valid), skipping commits that change no byte, frozen benchmarks W1–W5 | within 5× of SQLite on the corpus and on workloads W1–W5 |
@@ -46,11 +46,10 @@ against it; the optimizer after the corpus is clean (it is); performance, demos 
 - `PRAGMA foreign_keys = ON` is refused rather than silently ignored, since constraints are not enforced.
 - I/O errors (an independent run injected 22,740 EIO/ENOSPC failures into commits and hot-journal
   recovery: the file was always exactly the state before or after the transaction, with no panic or
-  hang) differ from SQLite in four ways: after an error during `COMMIT` or recovery the connection
-  must be closed and reopened (SQLite rolls back or retries on the next statement); `ENOSPC` from
-  unlink or truncate is reported as `SQLITE_FULL` (SQLite: `SQLITE_IOERR`); a failing directory sync
-  fails the `COMMIT` (SQLite ignores it), so Mica rolls back a transaction SQLite commits, or reports
-  an error for one that is already durable; messages are the OS's text, not SQLite's (codes match).
+  hang) differ from SQLite in two ways: after an error during `COMMIT` or recovery the connection
+  must be closed and reopened (SQLite rolls back or retries on the next statement); a failing directory
+  sync fails the `COMMIT` (SQLite ignores it), so Mica rolls back a transaction SQLite commits, or
+  reports an error for one that is already durable. Result codes and messages are SQLite's.
 - `PRAGMA integrity_check` runs SQLite's structural and logical checks (records, `NOT NULL`/`CHECK`,
   every index entry against its table) and accepts pointer-map pages, `WITHOUT ROWID` roots and UTF-16
   keys; on 800 damaged files from the robustness review it prints exactly SQLite's report for 726. When an
@@ -65,15 +64,17 @@ against it; the optimizer after the corpus is clean (it is); performance, demos 
   journal is removed by hand, where SQLite rolls back and reports one I/O error.
 - Query planning gaps measured by the independent performance review (each with a reproduction):
   range, `BETWEEN` and `LIKE`-prefix predicates do not use indexes (only one rowid bound is used); joins
-  on unindexed columns run as nested loops where SQLite builds an automatic index; `GROUP BY`,
-  `DISTINCT`, `count(DISTINCT)` and `UNION` find groups by linear search; every `CREATE`/`DROP` re-reads
-  the whole schema and name lookups are linear in the schema size; scans decode whole records, overflow
-  pages included. These belong to packages 5 and 7.
+  on unindexed columns run as nested loops where SQLite builds an automatic index; every
+  `CREATE`/`DROP` re-reads the whole schema and name lookups are linear in the schema size; scans decode
+  whole records, overflow pages included. These belong to packages 5 and 7.
 - Text is UTF-8 throughout the engine API: a file name that is not UTF-8 cannot be opened, and a value
   of several hundred megabytes is copied a few times on its way into a record (a 300 MB value peaks at
   about 1.16 GB, SQLite at 0.31 GB). Writes to auto-vacuum databases are refused rather than performed.
-- No SQLite-compatible file locks: Mica and SQLite must not have the same file open at the same time
-  (see the README). Mica processes exclude each other with an exclusive advisory lock.
+- File locks: a connection holds SQLite's writer lock (PENDING, RESERVED and all SHARED bytes) from
+  open to close, so other connections — SQLite's or Mica's, readers included — get `database is
+  locked` until it closes, and Mica fails at once instead of waiting (no busy timeout). Outside Linux,
+  Android and Apple platforms the lock is the standard library's, which SQLite does not see (see the
+  README).
 
 ## Beyond the frozen scope
 
