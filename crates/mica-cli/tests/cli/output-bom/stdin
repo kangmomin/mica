@@ -1,0 +1,6 @@
+.output --bom f
+SELECT 1;
+.output stdout
+.once --bom g
+SELECT 2;
+SELECT 3;

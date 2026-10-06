@@ -1,0 +1,3 @@
+:memory:
+CREATE TABLE t(x UNIQUE); INSERT INTO t VALUES(1),(1);
+SELECT 7;

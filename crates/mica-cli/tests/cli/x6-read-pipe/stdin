@@ -1,0 +1,2 @@
+.read "|touch ran.txt"
+SELECT 1;

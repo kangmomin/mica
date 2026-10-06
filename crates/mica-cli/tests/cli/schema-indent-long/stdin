@@ -1,0 +1,2 @@
+CREATE TABLE t(a TEXT DEFAULT 'a  b', b INTEGER, c VARCHAR(100), d DOUBLE, e INT NOT NULL, f TEXT, g TEXT, h TEXT);
+.schema --indent

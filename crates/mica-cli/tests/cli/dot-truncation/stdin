@@ -1,0 +1,4 @@
+.separator "가나다라마바사아" "abcdefghijklmnopqrstuv"
+.nullvalue "가나다라마바사아"
+.show
+SELECT NULL,2;

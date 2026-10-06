@@ -1,0 +1,3 @@
+.open ro.db
+PRAGMA journal_mode;
+SELECT 9;

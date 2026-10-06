@@ -1,0 +1,4 @@
+.mode column
+.width 3
+SELECT 1 AS a,2 AS b WHERE 0;
+.show

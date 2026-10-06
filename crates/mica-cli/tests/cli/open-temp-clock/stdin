@@ -1,0 +1,2 @@
+.open
+SELECT abs(unixepoch('now')-unixepoch('now'))<1,unixepoch('now')>1700000000;

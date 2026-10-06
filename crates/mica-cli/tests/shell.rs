@@ -153,7 +153,7 @@ fn bail_header_and_nullvalue_options() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "Error: missing argument to -nullvalue\n"
+        "mica: Error: missing argument to -nullvalue\n"
     );
 }
 #[cfg(unix)]

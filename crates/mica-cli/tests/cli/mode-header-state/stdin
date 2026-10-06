@@ -1,0 +1,8 @@
+.mode column
+.mode list
+SELECT 1 AS a;
+.headers off
+.mode table
+SELECT 1 AS a;
+.mode list
+SELECT 1 AS a;

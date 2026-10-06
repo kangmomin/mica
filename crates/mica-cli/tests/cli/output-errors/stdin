@@ -1,0 +1,4 @@
+.output absent/f
+SELECT 1;
+.output off
+SELECT 2;

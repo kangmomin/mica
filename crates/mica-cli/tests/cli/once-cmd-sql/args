@@ -1,0 +1,5 @@
+-cmd
+.once f
+-cmd
+SELECT 1;
+:memory:

@@ -1,0 +1,2 @@
+.once -x
+SELECT 1;

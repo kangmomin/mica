@@ -1,0 +1,8 @@
+.ba on
+.ti on
+.op :memory:
+.HEADERS on
+.bogus
+.he on
+.mod q
+SELECT 1;

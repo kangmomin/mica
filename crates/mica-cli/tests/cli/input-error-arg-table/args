@@ -1,0 +1,3 @@
+:memory:
+SELECT * FROM nosuch;
+SELECT 7;

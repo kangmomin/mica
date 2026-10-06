@@ -1,0 +1,3 @@
+.once f
+.headers on
+SELECT 1;

@@ -1,0 +1,5 @@
+CREATE TABLE t(x);
+.open --bad other.db
+.tables
+.open a b
+.tables

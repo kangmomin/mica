@@ -1,0 +1,8 @@
+SELECT (
+(1
+));
+SELECT 'a
+b';
+SELECT /* hi
+*/ 1;
+.quit

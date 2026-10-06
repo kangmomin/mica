@@ -1,0 +1,8 @@
+-echo
+-cmd
+.changes on
+-cmd
+.timer on
+-cmd
+SELECT 1;
+:memory:

@@ -1,0 +1,4 @@
+.open append.db
+PRAGMA journal_mode;
+.open empty.zip
+PRAGMA journal_mode;

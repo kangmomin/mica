@@ -1,0 +1,2 @@
+Error: unable to open database "ro.db": unable to open database file
+Notice: using substitute in-memory database instead of "ro.db"

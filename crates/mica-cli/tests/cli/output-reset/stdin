@@ -1,0 +1,11 @@
+.output f
+SELECT 1;
+.once g
+SELECT 2;
+SELECT 3;
+.output
+SELECT 4;
+.output stderr
+SELECT 5;
+.output stdout
+SELECT 6;

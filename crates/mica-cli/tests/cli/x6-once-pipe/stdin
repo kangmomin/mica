@@ -1,0 +1,2 @@
+.once "|touch ran.txt"
+SELECT 1;

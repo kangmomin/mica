@@ -1,0 +1,3 @@
+.schema regular
+.tables regular
+SELECT * FROM regular;

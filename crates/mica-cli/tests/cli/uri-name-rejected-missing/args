@@ -1,0 +1,3 @@
+-cmd
+.print before
+file:missing.db?mode=rw

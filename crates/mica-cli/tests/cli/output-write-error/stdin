@@ -1,0 +1,7 @@
+.output /dev/full
+SELECT 1;
+.output stdout
+SELECT 9;
+.once /dev/full
+.print 1
+SELECT 10;

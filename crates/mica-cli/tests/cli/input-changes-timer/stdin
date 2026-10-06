@@ -1,0 +1,5 @@
+.changes on
+.timer on
+CREATE TABLE t(x); INSERT INTO t VALUES(1),(2); SELECT 8;
+SELECT abs(-9223372036854775808);
+SELECT 2;

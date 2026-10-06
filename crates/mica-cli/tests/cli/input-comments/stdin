@@ -1,0 +1,6 @@
+.echo on
+/* hello
+*/
+# comment
+;
+-- end

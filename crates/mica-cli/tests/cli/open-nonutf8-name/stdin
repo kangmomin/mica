@@ -1,0 +1,4 @@
+.open "db\xff.db"
+PRAGMA journal_mode;
+.open --new "db\xff.db"
+PRAGMA journal_mode;

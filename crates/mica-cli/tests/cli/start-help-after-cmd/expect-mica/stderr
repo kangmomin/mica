@@ -1,0 +1,29 @@
+Usage: mica [OPTIONS] [FILENAME [SQL...]]
+FILENAME is the name of a database file, created if it does not exist; the
+default is a transient in-memory database. SQL arguments run in turn instead
+of standard input.
+OPTIONS include:
+   -ascii               set output mode to 'ascii'
+   -bail                stop after hitting an error
+   -batch               force batch I/O
+   -box                 set output mode to 'box'
+   -cmd COMMAND         run "COMMAND" before reading stdin
+   -column              set output mode to 'column'
+   -csv                 set output mode to 'csv'
+   -echo                print inputs before execution
+   -[no]header          turn headers on or off
+   -help                show this message
+   -html                set output mode to 'html'
+   -init FILENAME       read/process named file
+   -interactive         force interactive I/O
+   -json                set output mode to 'json'
+   -line                set output mode to 'line'
+   -list                set output mode to 'list'
+   -markdown            set output mode to 'markdown'
+   -newline SEP         set output row separator. Default '\n'
+   -nullvalue TEXT      set text string for NULL values. Default ''
+   -quote               set output mode to 'quote'
+   -separator SEP       set output column separator. Default '|'
+   -table               set output mode to 'table'
+   -tabs                set output mode to 'tabs'
+   -version             show the Mica version

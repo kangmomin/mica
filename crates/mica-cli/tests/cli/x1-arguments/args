@@ -1,0 +1,4 @@
+:memory:
+SELECT 1;
+SELECT 'ÿ';
+SELECT 2;

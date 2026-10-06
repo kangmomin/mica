@@ -1,0 +1,10 @@
+.headers on
+SELECT * FROM t;
+.mode json
+SELECT * FROM t;
+.mode insert t2
+SELECT * FROM t;
+.mode list
+.headers off
+PRAGMA table_info(t);
+.schema

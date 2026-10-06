@@ -1,0 +1,1 @@
+Error: unable to open database "file:ro.db?mode=ro": URI filenames are not supported by mica

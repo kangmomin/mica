@@ -1,0 +1,1 @@
+Error: unable to open database "file:x.db?mode=memory": URI filenames are not supported by mica

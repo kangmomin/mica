@@ -1,0 +1,3 @@
+-cmd
+.print before
+file:ro.db?mode=ro

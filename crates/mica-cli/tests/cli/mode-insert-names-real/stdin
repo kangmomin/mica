@@ -1,0 +1,8 @@
+.mode insert main.t
+.headers on
+SELECT 1.0 AS x,-0.0 AS y,9223372036854775808.0 AS z,-9223372036854775808.0,1e20,9223372036854774784.0;
+.mode insert select
+SELECT char(10),char(13),'x
+\n
+\012
+(\n0)';

@@ -1,0 +1,4 @@
+-cmd
+.mode box --wrap 4
+-column
+:memory:

@@ -1,0 +1,7 @@
+-separator
+::
+-newline
+END
+-nullvalue
+<NULL>
+:memory:

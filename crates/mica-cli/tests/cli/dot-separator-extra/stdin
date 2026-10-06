@@ -1,0 +1,3 @@
+.separator COL ROW EXTRA
+SELECT 1,2;
+.show

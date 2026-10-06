@@ -1,0 +1,2 @@
+# The databases here are pinned O2 input/expected fixtures, not runtime output.
+!*.db

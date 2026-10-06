@@ -1,0 +1,4 @@
+-bail
+-init
+.
+:memory:

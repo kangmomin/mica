@@ -1,0 +1,2 @@
+.mode json
+SELECT 1 AS x,2 AS x; SELECT char(1,2,8,12),CAST(X'80ff' AS TEXT), X'00ff80';

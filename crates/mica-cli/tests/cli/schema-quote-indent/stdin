@@ -1,0 +1,4 @@
+CREATE TABLE "d"(x DEFAULT 'a  b', y); CREATE TABLE 's'(x); CREATE TABLE [b](x); CREATE TABLE `c`(x); CREATE VIEW bad AS SELECT * FROM missing;
+.schema
+.schema --indent
+.schema --nosys

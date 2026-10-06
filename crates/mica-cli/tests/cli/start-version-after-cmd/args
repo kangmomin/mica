@@ -1,0 +1,3 @@
+-cmd
+SELECT 1;
+-version

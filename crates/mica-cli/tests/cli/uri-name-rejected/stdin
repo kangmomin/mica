@@ -1,0 +1,4 @@
+.open file:x.db
+PRAGMA journal_mode;
+.open --new file:literal.db
+PRAGMA journal_mode;

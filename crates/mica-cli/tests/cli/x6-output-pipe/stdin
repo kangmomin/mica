@@ -1,0 +1,2 @@
+.output "|touch ran.txt"
+SELECT 1;

@@ -1,0 +1,7 @@
+.help 0
+.help 0anything
+.help -all
+.help -a
+.help --all
+.help --a
+.help -A

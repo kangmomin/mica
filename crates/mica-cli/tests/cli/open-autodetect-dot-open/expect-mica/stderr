@@ -1,0 +1,4 @@
+Error: unable to open database "append.db": appended databases are not supported by mica
+Notice: using substitute in-memory database instead of "append.db"
+Error: unable to open database "empty.zip": ZIP archives are not supported by mica
+Notice: using substitute in-memory database instead of "empty.zip"

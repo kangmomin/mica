@@ -1,0 +1,12 @@
+.prompt
+.prompt "main> "
+SELECT
+1;
+.prompt "123456789012345678901234" "continue> " ignored
+SELECT (
+1+
+(2)
+);
+.prompt "" ""
+SELECT 3;
+.quit

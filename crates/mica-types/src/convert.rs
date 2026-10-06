@@ -1,6 +1,18 @@
 //! SQLite UTF-8 numeric conversion, casts and storage affinity.
 use crate::{Affinity, Bytes, Value, decimal::Extended};
 
+/// Reproduce `(sqlite3_int64)r` in the pinned SQLite 3.45.1 x86-64 build.
+/// Values in [-2^63, 2^63) truncate toward zero; every other value, including
+/// NaN and either infinity, yields `i64::MIN` (the `cvttsd2si` indefinite value).
+/// Used by date.c (sqlite3.c:24383) and insert rendering (shell.c:19496).
+pub fn c_cast_f64_to_i64(value: f64) -> i64 {
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+        value as i64
+    } else {
+        i64::MIN
+    }
+}
+
 /// Interpret an unsigned SQL numeric token, optionally with a directly applied
 /// unary minus. Keep this separate from CAST/text conversion: SQL accepts hex,
 /// and decimal -9223372036854775808 is INTEGER. A negated minimum hex integer

@@ -1,0 +1,5 @@
+.width 0x4 -0x4 2KiB 5K 18446744073709551616
+.show
+.width
+.mode column --wrap 0x4
+SELECT 'abcde' AS x;

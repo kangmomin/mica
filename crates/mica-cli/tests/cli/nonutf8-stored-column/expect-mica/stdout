@@ -1,0 +1,8 @@
+colï¿½
+42
+[{"colï¿½":42}]
+INSERT INTO t2("colï¿½") VALUES(42);
+0|colï¿½||0||0
+CREATE TABLE t("colÿ");
+CREATE VIEW v AS SELECT * FROM t
+/* v("colï¿½") */;

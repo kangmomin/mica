@@ -1,0 +1,2 @@
+.show
+SELECT 'abc defgh' AS x;

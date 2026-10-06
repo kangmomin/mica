@@ -1,0 +1,8 @@
+.once f
+.dump
+SELECT 1;
+.once g
+.import f t
+SELECT 2;
+.help dump
+.help import
