@@ -188,6 +188,16 @@ pub trait Btree {
         prefix: &[Value],
         op: SeekOp,
     ) -> Result<bool>;
+    /// Index cursors: positions on the entry `(key, rowid)`, compared as
+    /// [`KeySpec::compare_entries`] does (the fields under their collations and directions, then
+    /// the rowid), and returns whether it exists. `key.len()` must equal the number of declared
+    /// fields; a `Real(NaN)` field is looked up the way [`Btree::index_insert`] stores it.
+    fn seek_index_entry(
+        &mut self,
+        cursor: &mut Self::Cursor,
+        key: &[Value],
+        rowid: i64,
+    ) -> Result<bool>;
 
     /// Whether the cursor is positioned on an existing entry.
     fn is_valid(&mut self, cursor: &mut Self::Cursor) -> Result<bool>;

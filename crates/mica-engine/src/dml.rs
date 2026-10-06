@@ -819,32 +819,17 @@ impl<V: Vfs> Evaluator<'_, V> {
                     .state
                     .database(t.schema)
                     .index_cursor(index.root, &index.spec)?;
-                let mut valid =
-                    self.state
-                        .database(t.schema)
-                        .seek_index(&mut cur, &key, SeekOp::Eq)?;
-                let mut found = false;
-                while valid {
-                    let mut actual = Vec::new();
-                    self.state
-                        .database(t.schema)
-                        .index_key(&mut cur, &mut actual)?;
-                    if index.spec.compare_prefix(&key, &actual) != std::cmp::Ordering::Equal {
-                        break;
-                    }
-                    if self.state.database(t.schema).rowid(&mut cur)? == rowid {
-                        self.state.database(t.schema).delete(&mut cur)?;
-                        found = true;
-                        break;
-                    }
-                    valid = self.state.database(t.schema).next(&mut cur)?;
-                }
-                // sqlite3.c:127738-127741 sets OP_IdxDelete P5; 99084 raises
-                // CORRUPT for a missing entry. index_key already skipped rows
+                // OP_IdxDelete, sqlite3.c:99059-99090, seeks the whole entry; 127738-127741 sets
+                // its P5, so a missing entry is CORRUPT (99084). index_key already skipped rows
                 // excluded by a partial-index predicate.
-                if !found {
+                if !self
+                    .state
+                    .database(t.schema)
+                    .seek_index_entry(&mut cur, &key, rowid)?
+                {
                     return Err(crate::corrupt());
                 }
+                self.state.database(t.schema).delete(&mut cur)?;
             }
         }
         self.state.database(t.schema).delete(&mut c)

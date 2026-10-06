@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use mica_types::{Error, Result, ResultCode, Value};
+use mica_types::{Collation, Error, Result, ResultCode, Value};
 
 use super::{btree, pager};
 use crate::btree::{Btree, KeyField, KeySpec, Meta, SeekOp, TreeKind};
@@ -480,6 +480,12 @@ enum BtreeFault {
     ReleaseOnlyTarget,
     /// Rolling back to an outer savepoint leaves its descendants open.
     RollbackKeepsDescendants,
+    /// `seek_index_entry` stops at the first entry with the key's fields, ignoring the rowid.
+    SeekEntryIgnoresRowid,
+    /// `seek_index_entry` compares every field with BINARY instead of its collation.
+    SeekEntryBinary,
+    /// `seek_index_entry` searches as if every field were ascending.
+    SeekEntryAscending,
 }
 
 struct MutantCursor {
@@ -767,6 +773,63 @@ impl Btree for MutantBtree {
         };
         self.cursor_op(c, |b, inner| b.seek_index(inner, prefix, op))
     }
+    fn seek_index_entry(
+        &mut self,
+        c: &mut MutantCursor,
+        key: &[Value],
+        rowid: i64,
+    ) -> Result<bool> {
+        c.deleted = false;
+        c.generation = self.generation;
+        if self.fault == BtreeFault::SeekEntryIgnoresRowid
+            && c.spec.as_ref().is_some_and(|s| s.fields.len() == key.len())
+        {
+            return self.cursor_op(c, |b, inner| b.seek_index(inner, key, SeekOp::Eq));
+        }
+        let wrong = |f: &KeyField| match self.fault {
+            BtreeFault::SeekEntryBinary => KeyField {
+                collation: Collation::Binary,
+                ..*f
+            },
+            BtreeFault::SeekEntryAscending => KeyField {
+                descending: false,
+                ..*f
+            },
+            _ => *f,
+        };
+        if let Some(spec) = c.spec.as_ref().filter(|s| s.fields.len() == key.len())
+            && matches!(
+                self.fault,
+                BtreeFault::SeekEntryBinary | BtreeFault::SeekEntryAscending
+            )
+        {
+            // Binary search over the entries in tree order with the wrong comparator.
+            let spec = KeySpec {
+                fields: spec.fields.iter().map(wrong).collect(),
+            };
+            return self.cursor_op(c, |b, inner| {
+                let mut entries = Vec::new();
+                let mut ok = b.first(inner)?;
+                while ok {
+                    let mut fields = Vec::new();
+                    b.index_key(inner, &mut fields)?;
+                    entries.push((fields, b.rowid(inner)?));
+                    ok = b.next(inner)?;
+                }
+                let Ok(i) =
+                    entries.binary_search_by(|(k, r)| spec.compare_entries(k, *r, key, rowid))
+                else {
+                    return Ok(false);
+                };
+                b.first(inner)?;
+                for _ in 0..i {
+                    b.next(inner)?;
+                }
+                Ok(true)
+            });
+        }
+        self.cursor_op(c, |b, inner| b.seek_index_entry(inner, key, rowid))
+    }
     fn is_valid(&mut self, c: &mut MutantCursor) -> Result<bool> {
         if self.stale(c) {
             return Ok(false);
@@ -1036,6 +1099,9 @@ fn btree_suite_rejects_every_mutant() {
         FailedBeginWriteOverwrite,
         ReleaseOnlyTarget,
         RollbackKeepsDescendants,
+        SeekEntryIgnoresRowid,
+        SeekEntryBinary,
+        SeekEntryAscending,
     ] {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             btree::run_all(&mut MutantBtreeHarness(fault))
@@ -1091,6 +1157,8 @@ fn btree_suite_rejects_every_mutant() {
             RollbackKeepsDescendants => {
                 "rollback_to outer invalidates middle: release requires Misuse"
             }
+            SeekEntryIgnoresRowid => "seek_index_entry lands on rowid 300",
+            SeekEntryBinary | SeekEntryAscending => "seek_index_entry finds entry",
             _ => continue,
         };
         assert_contract_failure(&outcome, expected);

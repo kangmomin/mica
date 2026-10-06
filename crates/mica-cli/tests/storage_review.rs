@@ -10,6 +10,11 @@ fn missing_index_entry_aborts_statement() {
 }
 
 #[test]
+fn misordered_index_entries_match_sqlite() {
+    fixture("misordered-index");
+}
+
+#[test]
 fn drop_clears_statistics_atomically() {
     fixture("statistics");
 }

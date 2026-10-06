@@ -526,6 +526,28 @@ impl Btree for ModelBtree {
         Ok(Self::set(cursor, key))
     }
 
+    fn seek_index_entry(
+        &mut self,
+        cursor: &mut ModelCursor,
+        key: &[Value],
+        rowid: i64,
+    ) -> Result<bool> {
+        self.check_cursor(cursor)?;
+        let (Some(Tree::Index { entries, .. }), Some(spec)) =
+            (self.tree(cursor.root), &cursor.spec)
+        else {
+            return Err(misuse("seek_index_entry on a table cursor"));
+        };
+        if key.len() != spec.fields.len() {
+            return Err(misuse("index key has the wrong number of fields"));
+        }
+        let found = entries
+            .binary_search_by(|(f, r)| spec.compare_entries(f, *r, key, rowid))
+            .ok()
+            .map(|i| Key::Index(entries[i].0.clone(), entries[i].1));
+        Ok(Self::set(cursor, found))
+    }
+
     fn is_valid(&mut self, cursor: &mut ModelCursor) -> Result<bool> {
         self.check_cursor(cursor)?;
         Ok(matches!(&cursor.pos, Pos::At(key) if self.exists(cursor, key)))

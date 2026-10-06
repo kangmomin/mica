@@ -157,6 +157,47 @@ INSERT INTO sentinel VALUES(0);
     print("missing index: DELETE/UPDATE/REPLACE return CORRUPT; implicit/explicit rollback passed")
 
 
+def misordered_index(mica, directory):
+    """Equal-key entries out of rowid order, and keys out of order: deletion seeks the whole
+    (key, rowid) entry, so it fails or succeeds where SQLite does (OP_IdxDelete)."""
+    for rows, order, change, fails in [
+        ("(1,'x'),(2,'x'),(3,'x')", [0, 2, 1], "DELETE FROM t WHERE id=2;", True),
+        ("(1,'b'),(2,'a'),(3,'a')", [2, 0, 1], "DELETE FROM t WHERE id=3;", False),
+    ]:
+        base = directory / "misordered.db"
+        base.unlink(missing_ok=True)
+        ok(O2, base, "PRAGMA page_size=512; CREATE TABLE t(id INTEGER PRIMARY KEY, k);"
+           "CREATE INDEX ix ON t(k); CREATE TABLE sentinel(v); INSERT INTO sentinel VALUES(0);"
+           f"INSERT INTO t VALUES{rows};")
+        root = int(ok(O2, base, "SELECT rootpage FROM sqlite_schema WHERE name='ix';"))
+        image = bytearray(base.read_bytes())
+        start = (root - 1) * 512
+        assert image[start] == 10 and int.from_bytes(image[start + 3:start + 5], "big") == 3
+        pointers = [bytes(image[start + 8 + 2 * i:start + 10 + 2 * i]) for i in range(3)]
+        for i, j in enumerate(order):
+            image[start + 8 + 2 * i:start + 10 + 2 * i] = pointers[j]
+        base.write_bytes(image)
+        for explicit in [False, True]:
+            actual, expected = directory / "m.db", directory / "o.db"
+            for path in [actual, expected]:
+                shutil.copyfile(base, path)
+            prefix = "BEGIN; UPDATE sentinel SET v=1;" if explicit else ""
+            suffix = "COMMIT;" if explicit else ""
+            outputs = []
+            for binary, path in [(mica, actual), (O2, expected)]:
+                result = run(binary, path, prefix + change + suffix +
+                             "SELECT id,k FROM t NOT INDEXED ORDER BY id; SELECT * FROM sentinel;")
+                if fails:
+                    assert result.returncode == 1 and "database disk image is malformed (11)" in result.stderr, (change, result)
+                else:
+                    assert result.returncode == 0 and not result.stderr, (change, result)
+                outputs.append(result.stdout)
+            assert outputs[0] == outputs[1], (change, outputs)
+            check = "SELECT id,k FROM t NOT INDEXED ORDER BY id; SELECT * FROM sentinel; PRAGMA integrity_check;"
+            assert run(O2, actual, check).stdout == run(O2, expected, check).stdout, change
+    print("misordered index: entry seeks fail and succeed as in SQLite; statement rollback passed")
+
+
 def statistics(mica, directory):
     base = directory / "statistics.db"
     ok(O2, base, """
@@ -435,7 +476,7 @@ def recovery_partial_page(mica, directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mica", type=Path, required=True)
-    parser.add_argument("case", choices=["short-records", "missing-index", "statistics", "shell-quote",
+    parser.add_argument("case", choices=["short-records", "missing-index", "misordered-index", "statistics", "shell-quote",
                                            "recovery-page-size", "recovery-short-sector", "recovery-empty-super",
                                            "recovery-non-hot", "recovery-non-utf8-super", "recovery-delete-super",
                                            "recovery-partial-page"])
@@ -444,6 +485,7 @@ def main():
     temporary.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="storage-review-", dir=temporary) as work:
         {"short-records": short_records, "missing-index": missing_index,
+         "misordered-index": misordered_index,
          "statistics": statistics, "shell-quote": shell_quote,
          "recovery-page-size": recovery_page_size,
          "recovery-short-sector": recovery_short_sector,

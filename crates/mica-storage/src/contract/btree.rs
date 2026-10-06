@@ -57,6 +57,7 @@ pub fn run_all<H: BtreeHarness>(h: &mut H) {
     bookmarks_survive_restructuring(h);
     index_order_and_seek(h);
     index_collation_and_duplicates(h);
+    index_entry_seek(h);
     transactions_and_savepoints(h);
     begin_read_inside_transactions(h);
     drop_and_clear(h);
@@ -579,6 +580,223 @@ fn index_collation_and_duplicates<H: BtreeHarness>(h: &mut H) {
     b.commit().unwrap();
 }
 
+fn index_entry_seek<H: BtreeHarness>(h: &mut H) {
+    // A NOCASE field, a descending field and many rowids per key, over several pages:
+    // seek_index_entry finds exactly (key, rowid) under the KeySpec, and nothing else.
+    let spec = KeySpec {
+        fields: vec![
+            KeyField {
+                collation: Collation::NoCase,
+                descending: false,
+            },
+            KeyField {
+                collation: Collation::Binary,
+                descending: true,
+            },
+        ],
+    };
+    let stored = ["Alpha", "beta", "GAMMA"];
+    let probes = ["alpha", "BETA", "gamma"];
+    let mut b = h.create(512, 0, 8);
+    b.begin_write().unwrap();
+    let root = b.create_tree(TreeKind::Index).unwrap();
+    let mut c = b.index_cursor(root, &spec).unwrap();
+    for r in 1..=300 {
+        let key = [Value::text(stored[r as usize % 3]), Value::Integer(r % 2)];
+        b.index_insert(&mut c, &key, r).unwrap();
+    }
+    let table = b.create_tree(TreeKind::Table).unwrap();
+    let mut key = Vec::new();
+    for r in (1..=300).rev() {
+        let probe = [Value::text(probes[r as usize % 3]), Value::Integer(r % 2)];
+        assert!(
+            b.seek_index_entry(&mut c, &probe, r).unwrap(),
+            "seek_index_entry finds entry {r}"
+        );
+        assert_eq!(
+            b.rowid(&mut c).unwrap(),
+            r,
+            "seek_index_entry lands on rowid {r}"
+        );
+        b.index_key(&mut c, &mut key).unwrap();
+        assert_eq!(
+            key,
+            vec![Value::text(stored[r as usize % 3]), Value::Integer(r % 2)],
+            "the stored fields, not the probe's"
+        );
+    }
+    for (probe, r, what) in [
+        (
+            [Value::text("alpha"), Value::Integer(0)],
+            3,
+            "other second field",
+        ),
+        (
+            [Value::text("alpha"), Value::Integer(1)],
+            301,
+            "absent rowid",
+        ),
+        (
+            [Value::text("alpha"), Value::Integer(1)],
+            4,
+            "rowid of another key",
+        ),
+        ([Value::text("delta"), Value::Integer(0)], 2, "absent key"),
+        (
+            [Value::Integer(1), Value::Integer(1)],
+            1,
+            "other storage class",
+        ),
+    ] {
+        assert!(
+            b.seek_index_entry(&mut c, &[Value::text("alpha"), Value::Integer(1)], 3)
+                .unwrap()
+        );
+        assert!(!b.seek_index_entry(&mut c, &probe, r).unwrap(), "{what}");
+        assert!(!b.is_valid(&mut c).unwrap(), "{what}: unpositioned");
+        assert!(!b.next(&mut c).unwrap(), "{what}: next after a miss");
+        assert!(!b.prev(&mut c).unwrap(), "{what}: prev after a miss");
+    }
+    // Deleting a found entry removes exactly that entry.
+    assert!(
+        b.seek_index_entry(&mut c, &[Value::text("BETA"), Value::Integer(0)], 100)
+            .unwrap()
+    );
+    b.delete(&mut c).unwrap();
+    assert!(
+        !b.seek_index_entry(&mut c, &[Value::text("beta"), Value::Integer(0)], 100)
+            .unwrap()
+    );
+    for r in [94, 106] {
+        assert!(
+            b.seek_index_entry(&mut c, &[Value::text("beta"), Value::Integer(0)], r)
+                .unwrap(),
+            "neighbor {r}"
+        );
+    }
+    let mut count = 0;
+    let mut ok = b.first(&mut c).unwrap();
+    while ok {
+        count += 1;
+        ok = b.next(&mut c).unwrap();
+    }
+    assert_eq!(count, 299);
+    assert_eq!(
+        code(b.seek_index_entry(&mut c, &[Value::text("beta")], 100)),
+        Some(ResultCode::Misuse),
+        "a key with the wrong number of fields"
+    );
+    let mut t = b.table_cursor(table).unwrap();
+    assert_eq!(
+        code(b.seek_index_entry(&mut t, &[Value::text("beta"), Value::Integer(0)], 100)),
+        Some(ResultCode::Misuse),
+        "a table cursor"
+    );
+    // BINARY and RTRIM fields, and a NaN stored as NULL.
+    let spec2 = KeySpec {
+        fields: vec![
+            KeyField {
+                collation: Collation::Binary,
+                descending: false,
+            },
+            KeyField {
+                collation: Collation::RTrim,
+                descending: true,
+            },
+        ],
+    };
+    let root2 = b.create_tree(TreeKind::Index).unwrap();
+    let mut d = b.index_cursor(root2, &spec2).unwrap();
+    for (k, r) in [("Key", 1), ("key", 2), ("Key", 3)] {
+        let key = [Value::text(k), Value::text("pad  ")];
+        b.index_insert(&mut d, &key, r).unwrap();
+    }
+    b.index_insert(&mut d, &[Value::Real(f64::NAN), Value::Null], 4)
+        .unwrap();
+    for (probe, r, found) in [
+        (["Key", "pad"], 3, true),
+        (["key", "pad "], 2, true),
+        (["key", "pad"], 1, false),
+        (["KEY", "pad  "], 1, false),
+        (["Key", "Pad"], 1, false),
+    ] {
+        let key = probe.map(Value::text);
+        assert_eq!(
+            b.seek_index_entry(&mut d, &key, r).unwrap(),
+            found,
+            "{probe:?} {r}"
+        );
+    }
+    // index_insert may keep the NaN or store NULL; either way it orders as NULL.
+    for k in [Value::Real(f64::NAN), Value::Null] {
+        assert!(b.seek_index_entry(&mut d, &[k, Value::Null], 4).unwrap());
+        assert_eq!(b.rowid(&mut d).unwrap(), 4);
+    }
+    b.commit().unwrap();
+    // A read transaction finds committed entries; a rolled-back delete leaves the entry.
+    let probe = [Value::text("ALPHA"), Value::Integer(1)];
+    b.begin_read().unwrap();
+    let mut c = b.index_cursor(root, &spec).unwrap();
+    assert!(b.seek_index_entry(&mut c, &probe, 9).unwrap());
+    b.commit().unwrap();
+    b.begin_write().unwrap();
+    let mut c = b.index_cursor(root, &spec).unwrap();
+    assert!(b.seek_index_entry(&mut c, &probe, 9).unwrap());
+    b.delete(&mut c).unwrap();
+    assert!(!b.seek_index_entry(&mut c, &probe, 9).unwrap());
+    b.rollback().unwrap();
+    b.begin_read().unwrap();
+    let mut c = b.index_cursor(root, &spec).unwrap();
+    assert!(b.seek_index_entry(&mut c, &probe, 9).unwrap());
+    assert_eq!(b.rowid(&mut c).unwrap(), 9);
+    b.commit().unwrap();
+    // Extreme rowids under one key, INTEGER/REAL-equal probes, and a bookmark through a peer
+    // delete and rollback_to.
+    let spec3 = KeySpec {
+        fields: vec![KeyField {
+            collation: Collation::Binary,
+            descending: false,
+        }],
+    };
+    b.begin_write().unwrap();
+    let root3 = b.create_tree(TreeKind::Index).unwrap();
+    let mut e = b.index_cursor(root3, &spec3).unwrap();
+    let rowids = [i64::MIN, -1, 0, 1, i64::MAX];
+    for r in rowids {
+        b.index_insert(&mut e, &[Value::Integer(5)], r).unwrap();
+    }
+    for r in rowids {
+        assert!(
+            b.seek_index_entry(&mut e, &[Value::Real(5.0)], r).unwrap(),
+            "5.0 finds the entry 5 with rowid {r}"
+        );
+        assert_eq!(b.rowid(&mut e).unwrap(), r);
+    }
+    assert!(!b.seek_index_entry(&mut e, &[Value::Integer(5)], 2).unwrap());
+    assert!(!b.seek_index_entry(&mut e, &[Value::Real(5.5)], 0).unwrap());
+    let mut keep = b.index_cursor(root3, &spec3).unwrap();
+    assert!(
+        b.seek_index_entry(&mut keep, &[Value::Integer(5)], 0)
+            .unwrap()
+    );
+    let sp = b.savepoint().unwrap();
+    assert!(b.seek_index_entry(&mut e, &[Value::Integer(5)], 0).unwrap());
+    b.delete(&mut e).unwrap();
+    assert!(
+        !b.is_valid(&mut keep).unwrap(),
+        "a peer deleted the bookmarked entry"
+    );
+    b.rollback_to(sp).unwrap();
+    assert!(
+        b.is_valid(&mut keep).unwrap(),
+        "rollback_to restores the bookmarked entry"
+    );
+    assert_eq!(b.rowid(&mut keep).unwrap(), 0);
+    assert!(b.next(&mut keep).unwrap());
+    assert_eq!(b.rowid(&mut keep).unwrap(), 1);
+    b.rollback().unwrap();
+}
+
 fn transactions_and_savepoints<H: BtreeHarness>(h: &mut H) {
     let mut b = h.create(512, 0, 8);
     b.begin_write().unwrap();
@@ -819,6 +1037,11 @@ fn index_cursor_is_dead<B: Btree>(b: &mut B, c: &mut B::Cursor, ctx: &str) {
             "{ctx}: seek_index {op:?}"
         );
     }
+    assert_eq!(
+        code(b.seek_index_entry(c, &[Value::Integer(1)], 1)),
+        Some(ResultCode::Misuse),
+        "{ctx}: seek_index_entry"
+    );
     if b.txn_state() == TxnState::Write {
         assert_eq!(
             code(b.index_insert(c, &[Value::Integer(9)], 9)),
@@ -1350,6 +1573,11 @@ fn foreign_index_cursor_database_identity<H: BtreeHarness>(h: &mut H) {
             "foreign index cursor seek {op:?} requires database identity even with matching histories"
         );
     }
+    assert_eq!(
+        code(b.seek_index_entry(&mut foreign, &shared, 20)),
+        Some(ResultCode::Misuse),
+        "foreign index cursor entry seek requires database identity even with matching histories"
+    );
     for (db, root, entries, name) in [
         (&mut a, ar, &source, "source"),
         (&mut b, br, &receiver, "receiver"),
@@ -1527,6 +1755,13 @@ fn check_index<B: Btree>(
         }
         b.index_key(&mut c, &mut key).unwrap();
         assert!(&key == k, "{ctx}: stored key bytes of entry {r}");
+        assert!(
+            b.seek_index_entry(&mut c, k, *r).unwrap(),
+            "{ctx}: seek_index_entry {r}"
+        );
+        assert_eq!(b.rowid(&mut c).unwrap(), *r, "{ctx}: entry seek rowid");
+        b.index_key(&mut c, &mut key).unwrap();
+        assert!(&key == k, "{ctx}: entry seek key bytes of entry {r}");
     }
 }
 
@@ -2484,6 +2719,24 @@ pub fn differential<H: BtreeHarness>(h: &mut H, seed: u64) {
                     (
                         real.seek_rowid(&mut pair.real, r, seek),
                         model.seek_rowid(&mut pair.model, r, seek),
+                    )
+                } else if rng.chance(30) {
+                    // An entry seek, half the time for the entry the model cursor is on or
+                    // for its key with the next rowid.
+                    let mut key: Vec<Value> = (0..spec.fields.len())
+                        .map(|_| random_value(&mut rng))
+                        .collect();
+                    let mut r = random_rowid(&mut rng);
+                    if rng.chance(50) && model.is_valid(&mut pair.model).unwrap_or(false) {
+                        model.index_key(&mut pair.model, &mut key).unwrap();
+                        r = model.rowid(&mut pair.model).unwrap();
+                        if rng.chance(30) {
+                            r = r.wrapping_add(1);
+                        }
+                    }
+                    (
+                        real.seek_index_entry(&mut pair.real, &key, r),
+                        model.seek_index_entry(&mut pair.model, &key, r),
                     )
                 } else {
                     let n = rng.index(spec.fields.len() + 1);

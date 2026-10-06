@@ -208,6 +208,15 @@ impl<P: Pager> PagedBtree<P> {
             cache: None,
         })
     }
+    /// Index key fields as stored: SQLite has no NaN, so a `Real(NaN)` becomes NULL.
+    fn stored_key(key: &[Value]) -> Vec<Value> {
+        key.iter()
+            .map(|v| match v {
+                Value::Real(n) if n.is_nan() => Value::Null,
+                _ => v.clone(),
+            })
+            .collect()
+    }
     fn probe<'a>(c: &'a PagedCursor, b: &'a Bookmark) -> Probe<'a> {
         match &c.spec {
             Some(spec) => Probe::Full(spec, b),
@@ -526,6 +535,22 @@ impl<P: Pager> Btree for PagedBtree<P> {
         let cell = self.search(c.root, tree.kind, &Probe::Prefix(spec, prefix), op)?;
         self.position_path(c, cell, tree.kind)
     }
+    fn seek_index_entry(&mut self, c: &mut PagedCursor, key: &[Value], rowid: i64) -> Result<bool> {
+        let tree = self.checked(c)?;
+        let spec = c
+            .spec
+            .as_ref()
+            .ok_or_else(|| misuse("index seek on table"))?;
+        if key.len() != spec.fields.len() {
+            return Err(misuse("index key arity mismatch"));
+        }
+        let bookmark = Bookmark {
+            rowid,
+            key: Self::stored_key(key),
+        };
+        let cell = self.search(c.root, tree.kind, &Probe::Full(spec, &bookmark), SeekOp::Eq)?;
+        self.position_path(c, cell, tree.kind)
+    }
     fn is_valid(&mut self, c: &mut PagedCursor) -> Result<bool> {
         let tree = self.checked(c)?;
         self.restore(c, tree.kind)
@@ -590,13 +615,7 @@ impl<P: Pager> Btree for PagedBtree<P> {
         if key.len() != spec.fields.len() {
             return Err(misuse("index key arity mismatch"));
         }
-        let key = key
-            .iter()
-            .map(|v| match v {
-                Value::Real(n) if n.is_nan() => Value::Null,
-                _ => v.clone(),
-            })
-            .collect::<Vec<_>>();
+        let key = Self::stored_key(key);
         let mut fields = key.clone();
         fields.push(Value::Integer(rowid));
         let mut payload = Vec::new();
