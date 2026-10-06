@@ -1,0 +1,15 @@
+[package]
+name = "mica-vfs-os"
+description = "Operating-system VFS for Mica (std::fs, native only)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mica-storage = { path = "../mica-storage" }
+mica-types = { path = "../mica-types" }
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+CREATE TABLE base(a, b);
+INSERT INTO base VALUES (1, 'x'), (2, 'y'), (3, 'z');
+CREATE VIEW v AS SELECT a * 10 AS a10, b FROM base WHERE a > 1;
+SELECT * FROM v ORDER BY a10;
+SELECT b FROM v WHERE a10 = 30;
+CREATE VIEW v2(p, q) AS SELECT b, a FROM base;
+SELECT * FROM v2 ORDER BY q DESC;
+SELECT type, name, sql FROM sqlite_schema WHERE type = 'view' ORDER BY name;
+DROP VIEW v;
+SELECT * FROM v;
+DROP VIEW IF EXISTS v;

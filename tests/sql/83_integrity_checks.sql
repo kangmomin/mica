@@ -1,0 +1,34 @@
+-- Valid neighbours for SQLite 3.45.1's logical integrity program.
+CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE NOT NULL,
+               b NUMERIC CHECK(b>0), c UNIQUE, CHECK(a<>''));
+CREATE INDEX ta ON t(a DESC,b);
+CREATE INDEX tb ON t(lower(a), b DESC) WHERE b>1;
+INSERT INTO t VALUES(42,'Alpha',1,NULL),(80,'alpha',2,NULL),(-7,'Bravo',3,5);
+PRAGMA integrity_check;
+PRAGMA quick_check;
+PRAGMA integrity_check(1);
+PRAGMA integrity_check(t);
+PRAGMA integrity_check(sqlite_schema);
+PRAGMA quick_check(t);
+BEGIN;
+UPDATE t SET a='other', b=5 WHERE id=42;
+PRAGMA integrity_check;
+COMMIT;
+BEGIN;
+DELETE FROM t WHERE id=80;
+PRAGMA quick_check;
+ROLLBACK;
+BEGIN;
+PRAGMA integrity_check;
+ROLLBACK;
+PRAGMA integrity_check;
+CREATE TEMP TABLE t(a TEXT NOT NULL, b UNIQUE CHECK(b>0));
+INSERT INTO temp.t VALUES('temp',1),('other',2);
+PRAGMA integrity_check;
+PRAGMA main.integrity_check(t);
+PRAGMA temp.integrity_check;
+PRAGMA integrity_check(t);
+CREATE VIEW v AS SELECT * FROM main.t;
+PRAGMA main.integrity_check(v);
+DROP TABLE temp.t;
+PRAGMA integrity_check;

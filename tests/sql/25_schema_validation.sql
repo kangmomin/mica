@@ -1,0 +1,18 @@
+CREATE TABLE t(a,b,c);
+CREATE TABLE bad_check(a CHECK(a>(SELECT 1)));
+CREATE TABLE bad_parameter(a CHECK(a>?));
+CREATE TABLE bad_default(a DEFAULT (?));
+CREATE TABLE bad_default_ref(a,b DEFAULT (a+1));
+CREATE VIEW bad_view AS SELECT ?;
+CREATE INDEX bad_index ON t(a+?);
+CREATE INDEX bad_subquery ON t((SELECT 1));
+CREATE INDEX bad_function ON t(changes());
+CREATE INDEX bad_partial ON t(a) WHERE a>?;
+CREATE INDEX bad_partial_function ON t(a) WHERE changes()>0;
+SELECT name FROM sqlite_schema ORDER BY name;
+CREATE VIEW good(x,y) AS SELECT a,b FROM t;
+PRAGMA table_info(good);
+CREATE TABLE c(a UNIQUE ON CONFLICT REPLACE,b UNIQUE ON CONFLICT FAIL,c PRIMARY KEY);
+PRAGMA index_list(c);
+CREATE TABLE conflicting(a UNIQUE ON CONFLICT IGNORE,UNIQUE(a) ON CONFLICT ABORT);
+SELECT name FROM sqlite_schema ORDER BY name;

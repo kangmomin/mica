@@ -1,0 +1,35 @@
+-- having-not-pushed-to-where: differential regression against SQLite 3.45.1.
+CREATE TABLE t(c, a INT);
+INSERT INTO t VALUES (NULL, 9223372036854775807), (NULL, 1), (5, 1);
+SELECT c, sum(a) FROM t GROUP BY c HAVING c = 5;
+SELECT c, sum(a) FROM t WHERE c = 5 GROUP BY c;
+CREATE TABLE u(c);
+INSERT INTO u VALUES (1), (1.0);
+SELECT count(*) FROM u GROUP BY c HAVING typeof(c) = 'real';
+
+CREATE TABLE h(c, a);
+INSERT INTO h VALUES (1,2),(1.0,3),(2,4),(2.0,5);
+SELECT c,count(*),sum(a) FROM h GROUP BY c HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING typeof(c)='real' AND count(*)=1 ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING count(*)=1 AND typeof(c)='real' ORDER BY c;
+SELECT c+0 AS k,count(*) FROM h GROUP BY k HAVING typeof(k)='real' ORDER BY k;
+SELECT c,count(*) FROM h GROUP BY h.c HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING typeof(c)='real' OR c=2 ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c COLLATE NOCASE HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c COLLATE RTRIM HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c COLLATE BINARY HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING (SELECT typeof(c))='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING a=3 ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING 0;
+SELECT sum(a) FROM h HAVING typeof(c)='real';
+SELECT count(*) FROM h GROUP BY CASE WHEN 1 THEN c END HAVING typeof(CASE WHEN 1 THEN c END)='real';
+SELECT count(*) FROM h GROUP BY coalesce(c,0) HAVING typeof(coalesce(h.c,0))='real';
+SELECT c,count(*) FROM h GROUP BY c HAVING typeof(c)='real' AND abs(-9223372036854775808)>0;
+SELECT (SELECT c) AS k,count(*) FROM h GROUP BY k HAVING typeof(k)='real';
+SELECT coalesce((SELECT c),0) AS k,count(*) FROM h GROUP BY k HAVING typeof(k)='real';
+CREATE INDEX hc ON h(c);
+SELECT c,count(*) FROM h GROUP BY c HAVING NULL<=c;
+SELECT c,count(*) FROM h GROUP BY c HAVING c NOT IN (NULL);
+SELECT c,count(*) FROM h GROUP BY c HAVING c IN (1);
+SELECT c,count(*) FROM h GROUP BY c HAVING typeof(c)='real' ORDER BY c;
+SELECT c,count(*) FROM h GROUP BY c HAVING c>1 ORDER BY c;

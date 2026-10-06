@@ -1,0 +1,30 @@
+CREATE TABLE customer(id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);
+CREATE TABLE product(id INTEGER PRIMARY KEY, title TEXT UNIQUE, price REAL CHECK (price > 0));
+CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER, placed TEXT, status TEXT DEFAULT 'new');
+CREATE TABLE line(order_id INTEGER, product_id INTEGER, qty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(order_id, product_id));
+CREATE INDEX orders_by_customer ON orders(customer_id, placed);
+INSERT INTO customer(name, city) VALUES ('Ana', 'Lisbon'), ('Bo', 'Oslo'), ('Chen', 'Oslo'), ('Dee', NULL);
+INSERT INTO product(title, price) VALUES ('pen', 1.5), ('book', 12), ('lamp', 30.25), ('mug', 7);
+INSERT INTO orders(customer_id, placed) VALUES (1, '2026-01-03'), (1, '2026-02-11'), (2, '2026-02-12'), (3, '2026-03-01'), (9, '2026-03-02');
+UPDATE orders SET status = 'shipped' WHERE placed < '2026-02-12';
+INSERT INTO line VALUES (1, 1, 10), (1, 2, 1), (2, 3, 2), (3, 1, 1), (3, 4, 4), (4, 2, 3), (5, 4, 1);
+INSERT INTO line(order_id, product_id) VALUES (4, 1);
+INSERT INTO line VALUES (1, 1, 5);
+INSERT INTO product(title, price) VALUES ('free', 0);
+SELECT c.name, count(DISTINCT o.id), sum(l.qty * p.price) AS total
+  FROM customer c JOIN orders o ON o.customer_id = c.id JOIN line l ON l.order_id = o.id JOIN product p ON p.id = l.product_id
+  GROUP BY c.id ORDER BY total DESC;
+SELECT c.name, o.id, o.status FROM customer c LEFT JOIN orders o ON o.customer_id = c.id ORDER BY c.name, o.id;
+SELECT o.id FROM orders o WHERE NOT EXISTS (SELECT 1 FROM customer c WHERE c.id = o.customer_id);
+SELECT p.title, (SELECT sum(qty) FROM line WHERE product_id = p.id) AS sold FROM product p ORDER BY sold DESC, p.title;
+SELECT city, count(*) FROM customer GROUP BY city HAVING count(*) > 1 OR city IS NULL ORDER BY city;
+SELECT title FROM product WHERE price BETWEEN 5 AND 20 ORDER BY price;
+SELECT title FROM product WHERE id IN (SELECT product_id FROM line WHERE qty >= 3) ORDER BY 1;
+UPDATE product SET price = price * 1.1 WHERE id IN (SELECT product_id FROM line GROUP BY product_id HAVING sum(qty) > 5);
+SELECT title, round(price, 2) FROM product ORDER BY id;
+DELETE FROM line WHERE order_id IN (SELECT id FROM orders WHERE customer_id NOT IN (SELECT id FROM customer));
+DELETE FROM orders WHERE customer_id NOT IN (SELECT id FROM customer);
+SELECT count(*), sum(qty), total(qty), avg(qty) FROM line;
+SELECT o.id, group_concat(p.title, '+') FROM orders o JOIN line l ON l.order_id = o.id JOIN product p ON p.id = l.product_id WHERE o.id = 3 GROUP BY o.id;
+SELECT status, count(*) FROM orders GROUP BY status ORDER BY 2 DESC, 1;
+SELECT name FROM customer WHERE city IN ('Oslo', 'Rome') AND name LIKE '%o%' ORDER BY name;

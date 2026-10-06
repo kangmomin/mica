@@ -1,0 +1,22 @@
+-- Runtime failures preserve preceding rows, lazy projection and LIMIT boundaries.
+CREATE TABLE t(a,b);
+INSERT INTO t VALUES(1,10),(2,20),(-9223372036854775808,30),(4,40);
+SELECT a FROM t WHERE abs(a)>0;
+SELECT a FROM t WHERE b>0 AND abs(a)>0;
+SELECT abs(a) FROM t WHERE b>0;
+SELECT abs(a) FROM t WHERE b<30;
+SELECT a FROM t WHERE abs(a)>0 LIMIT 1;
+SELECT abs(a) FROM t LIMIT 1 OFFSET 1;
+SELECT abs(a) FROM t LIMIT 1 OFFSET 3;
+SELECT abs(a) FROM t LIMIT 0;
+SELECT abs(a) FROM t LIMIT -1 OFFSET 4;
+SELECT a FROM t WHERE abs(a)>0 LIMIT 1 OFFSET 2;
+SELECT a FROM t WHERE abs(a)>0 ORDER BY b;
+SELECT sum(abs(a)) FROM t WHERE b>0;
+SELECT count(*) FROM t WHERE abs(a)>0;
+SELECT count(*) FROM t WHERE abs(a)>0 LIMIT 0;
+SELECT b FROM t WHERE 0 AND abs(a)>0;
+SELECT b FROM t WHERE 1 OR abs(a)>0;
+SELECT b FROM t WHERE b>30 AND abs(a)>0;
+SELECT abs(a) FROM t ORDER BY b LIMIT 1;
+SELECT 'after';

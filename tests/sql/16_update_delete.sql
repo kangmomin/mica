@@ -1,0 +1,18 @@
+CREATE TABLE ud(a, b);
+INSERT INTO ud VALUES (1, 1), (2, 4), (3, 9), (4, 16);
+UPDATE ud SET a = b, b = a;
+SELECT * FROM ud ORDER BY rowid;
+SELECT changes(), total_changes();
+UPDATE ud SET b = b + 1 WHERE a IN (SELECT a FROM ud WHERE a > 4);
+SELECT changes();
+SELECT * FROM ud ORDER BY rowid;
+DELETE FROM ud WHERE b = (SELECT max(b) FROM ud);
+SELECT changes(), last_insert_rowid();
+SELECT * FROM ud ORDER BY rowid;
+INSERT INTO ud VALUES (100, 200);
+SELECT last_insert_rowid();
+UPDATE ud SET a = NULL;
+SELECT * FROM ud ORDER BY rowid;
+UPDATE ud SET nosuch = 1;
+DELETE FROM ud WHERE 1;
+SELECT changes(), count(*) FROM ud;

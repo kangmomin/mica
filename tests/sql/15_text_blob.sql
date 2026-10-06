@@ -1,0 +1,13 @@
+CREATE TABLE tb(t TEXT, b BLOB);
+INSERT INTO tb VALUES ('héllo wörld', x'00ff10'), ('日本語', x''), ('', NULL), ('a''b', x'61');
+SELECT t, length(t), hex(t), b, length(b), typeof(b) FROM tb ORDER BY rowid;
+SELECT t FROM tb ORDER BY t;
+SELECT b FROM tb ORDER BY b;
+SELECT x'61' = 'a', 'a' = x'61', x'00' < x'0000', '' < x'';
+SELECT upper(t), substr(t, 2, 3) FROM tb ORDER BY rowid;
+INSERT INTO tb VALUES (hex(zeroblob(3000)), zeroblob(5000));
+SELECT length(t), length(b), substr(t, 2990, 20) FROM tb WHERE length(t) > 100;
+UPDATE tb SET t = t || t WHERE length(t) > 100;
+SELECT length(t) FROM tb WHERE length(t) > 100;
+DELETE FROM tb WHERE length(t) > 100;
+SELECT count(*) FROM tb;
