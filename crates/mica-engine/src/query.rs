@@ -197,21 +197,10 @@ struct CoreOptions<'a> {
     /// makeSorterRecord, sqlite3.c:142975-142980, 142417-142419.
     defer_rows: bool,
     /// Whether a scan may produce the ORDER BY by itself; otherwise the query keeps the plan it
-    /// had before ordered scans (see `source_query` and `ordering_source`).
+    /// had before ordered scans (see `query_inner` and `ordering_source`).
     ordered_scans: bool,
     discard: bool,
     insert: Option<&'a crate::dml::InsertTarget>,
-}
-
-/// Where a query's rows go.
-#[derive(Clone, Copy)]
-enum Destination<'a> {
-    /// Back to the caller.
-    Rows,
-    /// Into the enclosing query, as a FROM-clause subquery or a view (`source_query`).
-    Source,
-    /// Into a table (`query_to_insert`).
-    Insert(&'a crate::dml::InsertTarget),
 }
 
 /// What `ordering_source` may plan for a query's ORDER BY.
@@ -219,9 +208,9 @@ enum Destination<'a> {
 enum OrderingUse {
     /// INSERT … SELECT: rows cached in the final order and inserted as they are read.
     Insert,
-    /// Rows read in the final order, stopping at LIMIT, where SQLite's plan is known to do so
-    /// (read-only statements: a trigger body's SELECT discards its rows and its ORDER BY,
-    /// sqlite3.c:149039, 151621).
+    /// Rows read in the final order, stopping at LIMIT, where SQLite's plan is known to do so:
+    /// the statement's own SELECT (nested queries, see `query_inner`) in a read-only statement
+    /// (a trigger body's SELECT discards its rows and its ORDER BY, sqlite3.c:149039, 151621).
     Scan,
     /// The plan from before ordered scans (`ScanPlan::Cached`).
     Legacy,
@@ -396,24 +385,17 @@ impl<V: Vfs> Evaluator<'_, V> {
         if let Some(result) = self.subqueries.get(site).and_then(|c| c.result.as_ref()) {
             return Ok(Rc::clone(result));
         }
-        // SQLite never runs a subquery whose operand sqlite3ExprSimplifiedAndOr drops from a
-        // branch condition (`expr::simplify_and_or`); Mica still evaluates the operand, so it
-        // and every query it runs keep the plan from before ordered scans.
-        let dropped = self.dropped.contains(&q.span);
-        self.discard_depth += usize::from(dropped);
-        let result = match mode {
+        let result = Rc::new(match mode {
             0 if indexed && self.subqueries.get(site).is_some_and(|c| c.reusable) => {
                 // Direct index access never executes the RHS sorter (111384-111399).
                 let mut direct = q.clone();
                 direct.order_by.clear();
-                self.query(&direct, outer, false)
+                self.query(&direct, outer, false)?
             }
-            0 => self.query(q, outer, false),
-            1 => self.scalar_query(q, outer, false),
-            _ => self.scalar_query(q, outer, true),
-        };
-        self.discard_depth -= usize::from(dropped);
-        let result = Rc::new(result?);
+            0 => self.query(q, outer, false)?,
+            1 => self.scalar_query(q, outer, false)?,
+            _ => self.scalar_query(q, outer, true)?,
+        });
         if let Some(c) = self.subqueries.get_mut(site)
             && c.reusable
             && snapshot
@@ -639,27 +621,14 @@ impl<V: Vfs> Evaluator<'_, V> {
         outer: &[Scope<'_>],
         describe: bool,
     ) -> Result<Relation> {
-        self.query_mode(q, outer, describe, None, false, Destination::Rows)
-    }
-    /// A FROM-clause subquery or a view's query. SQLite may drop its ORDER BY
-    /// (sqlite3.c:149235-149246), flatten it into the outer query (146398-146454) and skip its
-    /// unused result columns (147019-147078), even when it has a LIMIT of its own; Mica does none
-    /// of these yet, so such a query, and every query run while it runs (subqueries in any of its
-    /// clauses: SQLite may never evaluate them), keeps the plan it had before ordered scans.
-    pub(crate) fn source_query(
-        &mut self,
-        q: &Select,
-        outer: &[Scope<'_>],
-        describe: bool,
-    ) -> Result<Relation> {
-        self.query_mode(q, outer, describe, None, false, Destination::Source)
+        self.query_mode(q, outer, describe, None, false, None)
     }
     pub(crate) fn query_to_insert(
         &mut self,
         q: &Select,
         target: &crate::dml::InsertTarget,
     ) -> Result<()> {
-        self.query_mode(q, &[], false, None, false, Destination::Insert(target))?;
+        self.query_mode(q, &[], false, None, false, Some(target))?;
         Ok(())
     }
     pub(crate) fn scalar_query(
@@ -668,7 +637,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         outer: &[Scope<'_>],
         exists: bool,
     ) -> Result<Relation> {
-        self.query_mode(q, outer, false, Some(1), exists, Destination::Rows)
+        self.query_mode(q, outer, false, Some(1), exists, None)
     }
     fn query_mode(
         &mut self,
@@ -677,7 +646,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         describe: bool,
         cap: Option<usize>,
         exists: bool,
-        destination: Destination<'_>,
+        insert: Option<&crate::dml::InsertTarget>,
     ) -> Result<Relation> {
         if self.depth >= 64 {
             return Err(error("too many levels of subquery or view nesting"));
@@ -704,11 +673,8 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(cached.relation.clone());
         }
         let previous_tables = describe.then(|| std::mem::take(&mut self.read_tables));
-        let source = matches!(destination, Destination::Source);
         self.depth += 1;
-        self.source_depth += usize::from(source);
-        let result = self.query_inner(q, outer, describe, cap, exists, destination);
-        self.source_depth -= usize::from(source);
+        let result = self.query_inner(q, outer, describe, cap, exists, insert);
         self.depth -= 1;
         if describe && let Ok(relation) = &result {
             // sqlite3SelectPrep / SF_Resolved, sqlite3.c:148158-148179:
@@ -741,12 +707,8 @@ impl<V: Vfs> Evaluator<'_, V> {
         describe: bool,
         cap: Option<usize>,
         exists: bool,
-        destination: Destination<'_>,
+        insert: Option<&crate::dml::InsertTarget>,
     ) -> Result<Relation> {
-        let insert = match destination {
-            Destination::Rows | Destination::Source => None,
-            Destination::Insert(target) => Some(target),
-        };
         // convertCompoundSelectToSubquery, sqlite3.c:147236-147303:
         // ORDER BY is resolved against the compound before this rewrite, but
         // its comparisons then use the derived columns' leftmost collations.
@@ -803,7 +765,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             }
         }
         if !describe && window.full() {
-            return self.query_mode(q, outer, true, None, false, Destination::Rows);
+            return self.query_mode(q, outer, true, None, false, None);
         }
         // LIMIT/implicit scalar LIMIT is consumed before unused result expressions.
         // sqlite3.c:142577 (codeOffset), 142864-142871 (inner-loop LIMIT).
@@ -838,7 +800,13 @@ impl<V: Vfs> Evaluator<'_, V> {
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
                 defer_rows: q.limit.is_some() && cap.is_none(),
-                ordered_scans: self.source_depth == 0 && self.discard_depth == 0,
+                // Ordered scans only for the statement's own SELECT (`depth` 1). SQLite may drop
+                // a nested query's ORDER BY, flatten it or never run it (FROM sources,
+                // sqlite3.c:149235-149246, 146398-146454, 147019-147078; operands that
+                // sqlite3ExprIfTrue/IfFalse skip, 110673-110685), which Mica does not model yet
+                // (U10, #12). Every nested query keeps the plan it had before ordered scans, so
+                // it yields the same values and errors as before for each row.
+                ordered_scans: self.depth == 1,
                 discard,
                 insert: core_insert,
             },
@@ -1637,7 +1605,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                             && index
                                 .terms
                                 .first()
-                                .and_then(|t| catalog::column_name(&t.expr))
+                                .and_then(|t| index_term_column(&t.expr))
                                 .and_then(|n| table.column_index(n))
                                 == Some(alias)
                     })
@@ -2116,11 +2084,15 @@ impl<V: Vfs> Evaluator<'_, V> {
                 Some(n as usize - 1)
             } else if let ExprKind::Identifier(names) = &e.kind {
                 // resolveAsName, sqlite3.c:107513-107534: an AS or `*` result name first; a
-                // derived name stands for its own expression, which usually matches it.
+                // derived name stands for its own expression, which usually matches it. Only in
+                // the statement's own SELECT, like ordered scans: SQLite may drop a nested
+                // query's ORDER BY (149235-149246), which Mica still sorts, so a nested query
+                // keeps the first matching name as before.
                 if names.len() == 1 {
+                    let top = self.depth == 1 && self.read_only;
                     fields
                         .iter()
-                        .position(|f| f.alias && same(&f.name, &names[0].value))
+                        .position(|f| top && f.alias && same(&f.name, &names[0].value))
                         .or_else(|| fields.iter().position(|f| same(&f.name, &names[0].value)))
                 } else {
                     None
@@ -2205,7 +2177,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     .fields
                 }
                 TableSource::Subquery(q) => {
-                    let mut relation = self.source_query(q, outer, true)?;
+                    let mut relation = self.query(q, outer, true)?;
                     relation.make_source();
                     let mut fields = relation.fields;
                     unique_names(&mut fields);
@@ -2409,7 +2381,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             let context = self.schema_context;
             self.schema_context = (v.schema == Schema::Main).then_some(Schema::Main);
             let trigger = self.trigger.take();
-            let result = self.source_query(&v.select, &[], describe);
+            let result = self.query(&v.select, &[], describe);
             self.trigger = trigger;
             self.schema_context = context;
             self.sql = sql;
@@ -2741,6 +2713,17 @@ fn replace_order_expression(expr: &mut Expr, replacement: Expr) {
             replace_order_expression(expr, replacement)
         }
         _ => *expr = replacement,
+    }
+}
+/// The column name an index term may stand for: an identifier, or an unquoted TRUE/FALSE, which
+/// SQLite resolves to a column of that name before the literal (lookupName,
+/// sqlite3.c:106761-106797, 106847), under parentheses and COLLATE. Taken widely: a table with
+/// such an index only keeps the plan from before ordered scans.
+fn index_term_column(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::BooleanName { name, .. } => Some(name.value.as_str()),
+        ExprKind::Collate { expr, .. } | ExprKind::Parenthesized(expr) => index_term_column(expr),
+        _ => catalog::column_name(e),
     }
 }
 /// Whether `e` names TRUE or FALSE outside its subqueries.
@@ -3448,7 +3431,6 @@ impl JoinCursor {
                 &self.plan.fields,
                 &self.row,
                 outer,
-                false,
             )? {
                 self.done = true;
                 return Ok(None);
@@ -3524,7 +3506,7 @@ impl JoinCursor {
                                     false,
                                 )?,
                                 TableSource::Subquery(q) => {
-                                    let mut relation = eval.source_query(q, outer, false)?;
+                                    let mut relation = eval.query(q, outer, false)?;
                                     relation.make_source();
                                     relation
                                 }
@@ -3546,14 +3528,8 @@ impl JoinCursor {
                                     return Err(crate::corrupt());
                                 }
                                 target.clone_from_slice(&row);
-                                if test_terms(
-                                    eval,
-                                    &l.local,
-                                    &self.plan.fields,
-                                    &self.row,
-                                    outer,
-                                    false,
-                                )? {
+                                if test_terms(eval, &l.local, &self.plan.fields, &self.row, outer)?
+                                {
                                     filtered.push(row);
                                 }
                             }
@@ -3592,11 +3568,11 @@ impl JoinCursor {
                 }
                 target.clone_from_slice(&row);
                 if matches!(frame.source, Some(SourceRows::Table(_)))
-                    && !test_terms(eval, &l.local, &self.plan.fields, &self.row, outer, false)?
+                    && !test_terms(eval, &l.local, &self.plan.fields, &self.row, outer)?
                 {
                     continue;
                 }
-                if !test_terms(eval, &l.on, &self.plan.fields, &self.row, outer, true)? {
+                if !test_terms(eval, &l.on, &self.plan.fields, &self.row, outer)? {
                     continue;
                 }
                 frame.matched = true;
@@ -3615,24 +3591,22 @@ impl JoinCursor {
                 self.level -= 1;
                 continue;
             }
-            if test_terms(eval, &l.filters, &self.plan.fields, &self.row, outer, false)? {
+            if test_terms(eval, &l.filters, &self.plan.fields, &self.row, outer)? {
                 self.level += 1;
             }
         }
     }
 }
-/// `outer_join`: the terms are a LEFT JOIN's ON clause (`Evaluator::condition`).
 fn test_terms<V: Vfs>(
     eval: &mut Evaluator<'_, V>,
     terms: &[Expr],
     fields: &[Field],
     row: &[Value],
     outer: &[Scope<'_>],
-    outer_join: bool,
 ) -> Result<bool> {
     let scopes = scopes_with(fields, row, outer);
     for e in terms {
-        if ops::truth(&eval.condition(e, &scopes, None, !outer_join)?) != Some(true) {
+        if ops::truth(&eval.predicate_expr(e, &scopes, None)?) != Some(true) {
             return Ok(false);
         }
     }
