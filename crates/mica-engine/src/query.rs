@@ -219,7 +219,9 @@ enum Destination<'a> {
 enum OrderingUse {
     /// INSERT … SELECT: rows cached in the final order and inserted as they are read.
     Insert,
-    /// Rows read in the final order, stopping at LIMIT, where SQLite's plan is known to do so.
+    /// Rows read in the final order, stopping at LIMIT, where SQLite's plan is known to do so
+    /// (read-only statements: a trigger body's SELECT discards its rows and its ORDER BY,
+    /// sqlite3.c:149039, 151621).
     Scan,
     /// The plan from before ordered scans (`ScanPlan::Cached`).
     Legacy,
@@ -1247,7 +1249,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         } else {
             let usage = if insert.is_some() {
                 OrderingUse::Insert
-            } else if ordered_scans {
+            } else if ordered_scans && self.read_only {
                 OrderingUse::Scan
             } else {
                 OrderingUse::Legacy
@@ -1562,13 +1564,17 @@ impl<V: Vfs> Evaluator<'_, V> {
         outer: &[Scope<'_>],
         mut usage: OrderingUse,
     ) -> Result<ScanPlan> {
-        // sqlite3.c:165517-165519: no scan satisfies more than 63 ORDER BY terms.
         if keys.is_empty()
-            || keys.len() > 63
             || q.from.len() != 1
             || (q.where_clause.is_some() && usage != OrderingUse::Insert)
         {
             return Ok(ScanPlan::Unordered);
+        }
+        // sqlite3.c:165517-165519: no scan satisfies more than 63 ORDER BY terms, but SQLite may
+        // still read an index before sorting, so such a query keeps the plan from before
+        // ordered scans.
+        if usage == OrderingUse::Scan && keys.len() > 63 {
+            usage = OrderingUse::Legacy;
         }
         let item = &q.from[0];
         let TableSource::Table(name) = &item.source else {
@@ -1606,7 +1612,6 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         let rowid = |c: &usize| table.rowid_alias == Some(*c) || *c == table.columns.len();
         if usage == OrderingUse::Scan
-            && self.read_only
             && !matches!(item.indexed, Some(Indexed::By(_)))
             && columns.first().is_some_and(rowid)
         {
@@ -1658,7 +1663,6 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(ScanPlan::Unordered);
         }
         let mut chosen = None;
-        let mut candidates = 0;
         for index in self
             .state
             .schema(table.schema)
@@ -1690,21 +1694,18 @@ impl<V: Vfs> Evaluator<'_, V> {
             {
                 continue;
             }
-            candidates += 1;
-            if chosen.is_none() {
-                chosen = Some((index, reverse));
-            }
+            chosen = Some((index, reverse));
+            break;
         }
         let Some((index, reverse)) = chosen else {
             return Ok(ScanPlan::Unordered);
         };
-        // Among several such indexes SQLite picks by cost (covering, row width; whereLoopAddBtree,
-        // sqlite3.c:164672-164711) where Mica takes the newest, so the first rows read may differ:
-        // the query keeps the plan from before ordered scans, which evaluates every row.
-        if usage == OrderingUse::Scan && candidates > 1 {
-            usage = OrderingUse::Legacy;
-        }
-        if usage == OrderingUse::Scan && self.read_only {
+        // SQLite weighs this index against a table scan plus a sorter and against other indexes
+        // by cost (row widths, covering, LIMIT; whereLoopAddBtree, sqlite3.c:164672-164711, and
+        // wherePathSolver, 166029-166045), which Mica does not model yet (U2b). Only INDEXED BY,
+        // which leaves SQLite no other plan, makes the index scan certain; any other query keeps
+        // the plan from before ordered scans, which evaluates every row.
+        if usage == OrderingUse::Scan && matches!(item.indexed, Some(Indexed::By(_))) {
             return Ok(ScanPlan::Ordered(Some(ScanOrder::Index {
                 index: Box::new(index),
                 reverse,
@@ -1714,10 +1715,10 @@ impl<V: Vfs> Evaluator<'_, V> {
         if let Some(l) = input.loops.first_mut() {
             l.cache = Some(Rc::new(rows));
         }
-        Ok(if usage == OrderingUse::Legacy {
-            ScanPlan::Cached
-        } else {
+        Ok(if usage == OrderingUse::Insert {
             ScanPlan::Ordered(None)
+        } else {
+            ScanPlan::Cached
         })
     }
     fn group_order(

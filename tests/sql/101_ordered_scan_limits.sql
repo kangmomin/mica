@@ -50,15 +50,17 @@ SELECT DISTINCT v FROM d ORDER BY id DESC, (SELECT 0);
 SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC;
 SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, id DESC;
 SELECT id, abs(a) FROM t ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, abs(a) LIMIT 2;
--- Index order: ties come in rowid order, reversed by a descending scan.
+-- Index order: ties come in rowid order, reversed by a descending scan. Without INDEXED BY SQLite
+-- weighs the index against a table scan and a sorter by cost (U2b), so where that could change the
+-- rows read, the index is named.
 SELECT id, k FROM t ORDER BY k LIMIT 4;
 SELECT id, k FROM t ORDER BY k DESC LIMIT 4;
-SELECT id, k, abs(a) FROM t ORDER BY k LIMIT 3 OFFSET 1;
-SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 4;
+SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k LIMIT 3 OFFSET 1;
+SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 4;
 SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 2 OFFSET 2;
-SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 1 OFFSET 3;
-SELECT id, k, abs(a) FROM t ORDER BY k;
-SELECT id, k, abs(a) FROM t ORDER BY k DESC;
+SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 1 OFFSET 3;
+SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k;
+SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC;
 SELECT id, c FROM t ORDER BY c COLLATE NOCASE LIMIT 4;
 SELECT id, c FROM t ORDER BY c COLLATE NOCASE DESC LIMIT 4;
 SELECT id, c FROM t ORDER BY c LIMIT 4;
@@ -77,7 +79,7 @@ CREATE INDEX t2_kc ON t2(k, c);
 INSERT INTO t2 SELECT * FROM t;
 SELECT id, k, c FROM t2 ORDER BY k, c LIMIT 4;
 SELECT id, k, c FROM t2 ORDER BY k DESC, c DESC LIMIT 4;
-SELECT id, k, c, abs(a) FROM t2 ORDER BY k DESC, c DESC LIMIT 4;
+SELECT id, k, c, abs(a) FROM t2 INDEXED BY t2_kc ORDER BY k DESC, c DESC LIMIT 4;
 SELECT id, k, c FROM t2 ORDER BY k, c DESC LIMIT 4;
 SELECT id, k FROM t2 ORDER BY k LIMIT 4;
 -- Window edges.
@@ -268,3 +270,26 @@ CREATE TABLE gf(a);
 INSERT INTO gf VALUES(1),(2);
 SELECT a AS true FROM gf ORDER BY +true;
 SELECT a, (SELECT 1) AS true FROM gf ORDER BY a, abs(true) LIMIT 1;
+-- A trigger body's SELECT discards its rows and its ORDER BY (sqlite3.c:149039, 151621): it reads
+-- every row of the scan it would have stopped early.
+CREATE TABLE tg(id INTEGER PRIMARY KEY, k);
+CREATE INDEX tg_k ON tg(k);
+INSERT INTO tg VALUES(1,2),(2,1);
+CREATE TABLE lg2(v);
+CREATE TRIGGER tg_tr BEFORE INSERT ON lg2 BEGIN
+  SELECT CASE WHEN id=1 THEN RAISE(IGNORE) ELSE 0 END FROM tg ORDER BY k LIMIT 1;
+END;
+INSERT INTO lg2 VALUES(1);
+SELECT count(*) FROM lg2;
+-- More than 63 ORDER BY terms: SQLite still reads the named index, then sorts.
+CREATE TABLE tw(id INTEGER PRIMARY KEY, k, c);
+CREATE INDEX tw_k ON tw(k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k, c DESC);
+INSERT INTO tw VALUES(1,1,1),(2,1,2);
+SELECT id, c FROM tw INDEXED BY tw_k ORDER BY k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k LIMIT 1;
+SELECT * FROM (SELECT id, c FROM tw INDEXED BY tw_k ORDER BY k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k,k LIMIT 1);
+-- An index wider than the table row loses to a table scan plus a sorter in SQLite's costs.
+CREATE TABLE tv(k, a);
+CREATE INDEX tv_k ON tv(k,k,k,k,k,k,k,k,k,k,k,k,k,k,k);
+INSERT INTO tv VALUES(1,-9223372036854775808),(1,2);
+SELECT abs(a) FROM tv ORDER BY k DESC LIMIT 1;
+SELECT abs(a) FROM tv INDEXED BY tv_k ORDER BY k DESC LIMIT 1;
