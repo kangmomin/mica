@@ -28,6 +28,9 @@ pub(crate) struct Field {
     pub explicit_collation: bool,
     pub hidden: bool,
     pub rowid: bool,
+    /// A result column named by AS or by `*` expansion (ENAME_NAME), which a bare ORDER BY
+    /// name can match (resolveAsName, sqlite3.c:107513-107534).
+    pub alias: bool,
 }
 impl Field {
     pub(crate) fn unnamed() -> Self {
@@ -42,6 +45,7 @@ impl Field {
             explicit_collation: false,
             hidden: false,
             rowid: false,
+            alias: false,
         }
     }
     pub(crate) fn named(name: &str) -> Self {
@@ -188,6 +192,10 @@ struct CoreOptions<'a> {
     sort: bool,
     window: Option<&'a mut RowWindow>,
     sort_limit: Option<usize>,
+    /// SQLite computes a sorted row's ORDER BY keys before its result columns: LIMIT without
+    /// DISTINCT, into fresh registers (not a scalar or EXISTS subquery). selectInnerLoop and
+    /// makeSorterRecord, sqlite3.c:142975-142980, 142417-142419.
+    defer_rows: bool,
     discard: bool,
     insert: Option<&'a crate::dml::InsertTarget>,
 }
@@ -762,6 +770,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 sort: simple && (!exists || describe),
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
+                defer_rows: q.limit.is_some() && cap.is_none(),
                 discard,
                 insert: core_insert,
             },
@@ -788,6 +797,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                         sort: false,
                         window: None,
                         sort_limit: None,
+                        defer_rows: false,
                         discard: false,
                         insert: None,
                     },
@@ -819,6 +829,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     sort: false,
                     window: if streaming { Some(&mut window) } else { None },
                     sort_limit: None,
+                    defer_rows: false,
                     discard,
                     insert: core_insert,
                 },
@@ -958,6 +969,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             sort,
             mut window,
             sort_limit,
+            defer_rows,
             discard,
             insert,
         } = options;
@@ -1023,6 +1035,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     sort,
                     window,
                     sort_limit,
+                    defer_rows,
                     discard,
                     insert,
                 },
@@ -1041,6 +1054,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             sort,
             mut window,
             sort_limit,
+            defer_rows,
             discard,
             insert,
         } = options;
@@ -1169,6 +1183,17 @@ impl<V: Vfs> Evaluator<'_, V> {
         // the ORDER BY terms are never evaluated and rows go out as the scan reads them.
         let ordered_scan = !grouped
             && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
+        // A sorter that SQLite feeds keys first (`defer_rows`) meets rows in their scan order
+        // after evaluating each row's ORDER BY terms. Mica evaluates the result columns first, so
+        // a reversed rowid scan would raise a later row's result-column error before SQLite's
+        // key error; such a scan stays in table order, as before ordered scans.
+        if !ordered_scan
+            && defer_rows
+            && !q.distinct
+            && let Some(l) = input.loops.first_mut()
+        {
+            l.order = None;
+        }
         // sqlite3.c:149527-149560: a DISTINCT whose ORDER BY equals its result list
         // (sqlite3ExprListCompare) runs as GROUP BY, which outputs a row only after computing
         // the next row's keys. A SELECT over an ordered scan that may take that path keeps the
@@ -1522,7 +1547,8 @@ impl<V: Vfs> Evaluator<'_, V> {
             // Only references outside subqueries count: a term whose sole link to the table is
             // inside a subquery goes to the sorter, which evaluates it as before ordered scans
             // (SQLite skips it when the subquery is correlated with this table).
-            // The scan keeps the rowid term's direction either way (the path's revMask).
+            // The scan keeps the rowid term's direction either way (the path's revMask; see
+            // select_core for the sorter that computes keys first).
             if let Some(l) = input.loops.first_mut() {
                 l.order = Some(ScanOrder::Rowid {
                     reverse: keys[0].descending,
@@ -1871,6 +1897,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                         let mut field = f.clone();
                         field.table = None;
                         field.hidden = false;
+                        field.alias = true;
                         field.data_type = match field.affinity {
                             Some(Affinity::Integer | Affinity::Real | Affinity::Numeric) => 5,
                             Some(Affinity::Text) => 6,
@@ -1903,6 +1930,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     f.table = None;
                     f.rowid = false;
                     f.hidden = false;
+                    f.alias = alias.is_some();
                     fields.push(f);
                     projections.push(Projection::Expr(expr.clone()));
                 }
@@ -1970,6 +1998,12 @@ impl<V: Vfs> Evaluator<'_, V> {
                 } else {
                     None
                 }
+            } else if let ExprKind::BooleanName { name, .. } = &e.kind {
+                // A bare TRUE/FALSE is an identifier (TK_ID) first, so resolveAsName,
+                // sqlite3.c:107513-107534, matches it against the result aliases too.
+                fields
+                    .iter()
+                    .position(|f| f.alias && same(&f.name, &name.value))
             } else {
                 None
             };

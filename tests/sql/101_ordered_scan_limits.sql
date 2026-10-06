@@ -31,9 +31,10 @@ SELECT id FROM t ORDER BY id DESC, abs(a);
 SELECT id FROM t ORDER BY rowid, abs(a) COLLATE NOCASE DESC LIMIT 7;
 SELECT id FROM t ORDER BY abs(a), id LIMIT 7;
 -- A later term is satisfied only when it refers to the table or is constant; otherwise the
--- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction. Only
--- references outside subqueries count, so a correlated subquery term such as
--- (SELECT abs(t.a)) is still evaluated by the sorter (SQLite skips it).
+-- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction (except
+-- under LIMIT without DISTINCT, below). Only references outside subqueries count, so a
+-- correlated subquery term such as (SELECT abs(t.a)) is still evaluated by the sorter (SQLite
+-- skips it).
 SELECT id FROM t ORDER BY id, abs(-9223372036854775808);
 SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808));
 SELECT id FROM t ORDER BY id, changes() + abs(-9223372036854775808);
@@ -141,6 +142,35 @@ INSERT INTO tb VALUES(1,-9223372036854775808),(2,2);
 SELECT true FROM tb ORDER BY true, abs(a) LIMIT 1;
 SELECT true, abs(a) FROM tb ORDER BY true LIMIT 1 OFFSET 1;
 SELECT "true" FROM tb ORDER BY "true" DESC LIMIT 1;
+-- In ORDER BY a bare TRUE/FALSE matches a result alias first (resolveAsName, sqlite3.c:107513).
+CREATE TABLE tb2(true INTEGER PRIMARY KEY, a);
+INSERT INTO tb2 VALUES(1,1),(2,2),(3,1.0);
+SELECT DISTINCT a AS true FROM tb2 ORDER BY true DESC;
+SELECT DISTINCT a AS true FROM tb2 ORDER BY true DESC LIMIT 1;
+SELECT DISTINCT a AS false FROM tb2 ORDER BY false DESC;
+SELECT DISTINCT a AS "true" FROM tb2 ORDER BY "true" DESC;
+SELECT DISTINCT a AS x FROM tb2 ORDER BY true DESC;
+SELECT abs(a) AS true FROM tb ORDER BY true LIMIT 1;
+SELECT abs(a) AS false FROM tb ORDER BY false LIMIT 1;
+SELECT abs(a) AS true FROM tb ORDER BY tb.true LIMIT 1;
+SELECT abs(a) AS true FROM tb ORDER BY 1 LIMIT 1;
+SELECT _rowid_, abs(a) AS true FROM tb ORDER BY true LIMIT 1;
+SELECT rowid, true AS x, a AS true FROM tb2 ORDER BY true DESC, rowid;
+SELECT *, -a AS true FROM tb2 ORDER BY true DESC LIMIT 2;
+SELECT -a AS true, * FROM tb2 ORDER BY true DESC LIMIT 2;
+CREATE TABLE tb3(id INTEGER PRIMARY KEY, a, true);
+INSERT INTO tb3 VALUES(1,1,9),(2,-9223372036854775808,8);
+SELECT DISTINCT id, abs(a) AS true FROM tb3 ORDER BY id, true LIMIT 1;
+SELECT DISTINCT id, abs(a) AS false FROM tb3 ORDER BY id, false LIMIT 1;
+SELECT DISTINCT abs(a), (SELECT 1) AS true FROM tb3 ORDER BY id, true LIMIT 1;
+-- Under LIMIT without DISTINCT SQLite computes the sort keys before the result columns
+-- (pDeferredRowLoad, sqlite3.c:142417, 142980); Mica computes the result columns first, so a
+-- query that keeps the sorter reads in table order there.
+SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT 1;
+SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT -1;
+SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL);
+SELECT DISTINCT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT 1;
+SELECT (SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL));
 -- LIMIT and OFFSET see no column of any query (sqlite3.c:107925-107933), only a trigger's NEW/OLD.
 SELECT (SELECT a FROM t LIMIT (SELECT z)) FROM (SELECT 1 AS z);
 SELECT z, (SELECT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET z) FROM (SELECT 1 AS z);
