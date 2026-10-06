@@ -43,8 +43,18 @@ fn cant_open() -> Error {
 /// while Mica has it open, and Mica refuses a database that a SQLite process has locked, before
 /// it looks at a journal that might belong to that process. The lock is one nonblocking request,
 /// so no other process ever sees part of it. On Linux and Android it is an open file description
-/// lock, which only the handle's own descriptor releases; on Apple platforms it is SQLite's own
-/// POSIX record lock. Elsewhere Mica keeps a `flock`, which SQLite does not see.
+/// lock, which closing another descriptor of the file does not release; on Apple platforms it is
+/// SQLite's own POSIX record lock. Elsewhere Mica keeps the standard library's file lock (`flock`
+/// on most Unix systems), which SQLite does not see.
+///
+/// An open file description lock or a `flock` belongs to the open file description, which a child
+/// process forked while the handle is open shares until it execs or closes its copy. Dropping the
+/// handle in the process that took the lock therefore unlocks before it closes the descriptor, as
+/// unixClose does (sqlite3.c:40146), so the lock ends with the handle even then; if that request
+/// fails, the lock ends when the descriptor closes (an open file description lock or a `flock`
+/// when the last copy closes). Dropping a handle that a child process inherited only closes the
+/// child's copy and leaves the parent's lock alone, as a SQLite child's close does (record locks
+/// are not inherited). As with SQLite, a child must not use a connection it inherited.
 ///
 /// A canonical-path registry refuses a second exclusive handle in this process before a second
 /// descriptor exists. As in SQLite, one database must not be opened through hard links or bind
@@ -56,18 +66,32 @@ pub struct OsVfs;
 /// Open OS file. The exclusive lock, when requested, is released on drop.
 pub struct OsFile {
     file: File,
-    // Fields drop in declaration order: the descriptor, and with it the lock, goes first, and
+    // `Drop` unlocks first; then the fields drop in declaration order: the descriptor goes, and
     // only then may another handle in this process register the path.
-    _registration: Option<Registration>,
+    registration: Option<Registration>,
 }
 
-struct Registration(PathBuf);
+impl Drop for OsFile {
+    fn drop(&mut self) {
+        // Only an exclusive handle holds a lock, and only the process that took it releases it.
+        if let Some(registration) = &self.registration
+            && registration.process == std::process::id()
+        {
+            lock::unlock(&self.file);
+        }
+    }
+}
+
+struct Registration {
+    path: PathBuf,
+    process: u32,
+}
 impl Drop for Registration {
     fn drop(&mut self) {
         LOCKED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
+            .remove(&self.path);
     }
 }
 
@@ -84,6 +108,25 @@ mod lock {
     /// Takes the database lock with one nonblocking request (see [`super::OsVfs`]).
     pub(super) fn exclusive(file: &File) -> Result<()> {
         acquire(file, |file, request| fcntl(file, request).map(drop))
+    }
+
+    /// Releases the lock (see [`super::OsVfs`]).
+    pub(super) fn unlock(file: &File) {
+        release(file, |file, request| fcntl(file, request).map(drop));
+    }
+
+    /// Unlocks the bytes [`acquire`] locks, repeating the request while it is interrupted, as
+    /// SQLite's robust_* wrappers do. Any other error leaves the lock to the descriptor's close.
+    pub(super) fn release(file: &File, fcntl: impl Fn(&File, FcntlArg<'_>) -> nix::Result<()>) {
+        let unlock = libc::flock {
+            l_type: libc::F_UNLCK as libc::c_short,
+            ..region()
+        };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let request = || FcntlArg::F_OFD_SETLK(&unlock);
+        #[cfg(target_vendor = "apple")]
+        let request = || FcntlArg::F_SETLK(&unlock);
+        while fcntl(file, request()) == Err(Errno::EINTR) {}
     }
 
     /// The request the lock takes.
@@ -140,6 +183,10 @@ mod lock {
             Err(TryLockError::Error(e)) => Err(io(e)),
         }
     }
+
+    pub(super) fn unlock(file: &File) {
+        let _ = file.unlock();
+    }
 }
 
 /// [`OsVfs::open`] with the lock request as a parameter, so tests can make it fail.
@@ -160,7 +207,7 @@ fn open_with(
     if !options.exclusive {
         return Ok(OsFile {
             file: open()?,
-            _registration: None,
+            registration: None,
         });
     }
     // Look the path up before opening a descriptor, and keep the registry locked until the new
@@ -180,7 +227,10 @@ fn open_with(
     registry.insert(canonical.clone());
     Ok(OsFile {
         file,
-        _registration: Some(Registration(canonical)),
+        registration: Some(Registration {
+            path: canonical,
+            process: std::process::id(),
+        }),
     })
 }
 
@@ -436,6 +486,84 @@ mod tests {
         );
         assert_eq!(calls.get(), 1);
         drop(OsVfs.open(&path, options).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn unit_dir(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/vfs-os-unit")
+            .join(format!("{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    const EXCLUSIVE: OpenOptions = OpenOptions {
+        create: true,
+        exclusive: true,
+    };
+
+    /// A copy of the descriptor shares the handle's open file description, as the descriptor of a
+    /// child process forked while the handle is open does until the child execs. Dropping the
+    /// handle must end its lock all the same.
+    #[test]
+    fn dropping_a_handle_releases_the_lock_a_copy_of_its_descriptor_shares() {
+        let dir = unit_dir("release");
+        let path = dir.join("db").to_str().unwrap().to_owned();
+        let handle = OsVfs.open(&path, EXCLUSIVE).unwrap();
+        let copy = handle.file.try_clone().unwrap();
+        drop(handle);
+        drop(OsVfs.open(&path, EXCLUSIVE).unwrap());
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A handle that a forked child inherited (its registration names another process) only
+    /// closes the child's descriptor: the parent's descriptor keeps the shared lock.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn dropping_an_inherited_handle_leaves_the_parents_lock() {
+        let dir = unit_dir("inherited");
+        let path = dir.join("db").to_str().unwrap().to_owned();
+        let mut inherited = OsVfs.open(&path, EXCLUSIVE).unwrap();
+        let parent = inherited.file.try_clone().unwrap();
+        inherited.registration.as_mut().unwrap().process = std::process::id().wrapping_add(1);
+        drop(inherited);
+        assert_eq!(OsVfs.open(&path, EXCLUSIVE).err(), Some(busy()));
+        drop(parent);
+        drop(OsVfs.open(&path, EXCLUSIVE).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The unlock request repeats while it is interrupted and gives up on any other error.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    #[test]
+    fn an_interrupted_unlock_is_repeated() {
+        use nix::errno::Errno;
+        use std::cell::RefCell;
+        let dir = unit_dir("interrupted");
+        let file = File::create(dir.join("db")).unwrap();
+        let mut unlock = lock::region();
+        unlock.l_type = nix::libc::F_UNLCK as nix::libc::c_short;
+        for (answers, calls) in [
+            (vec![Err(Errno::EINTR), Ok(())], 2),
+            (
+                vec![Err(Errno::EINTR), Err(Errno::EINTR), Err(Errno::EINVAL)],
+                3,
+            ),
+            (vec![Err(Errno::EINVAL)], 1),
+        ] {
+            let answers = RefCell::new(answers.into_iter());
+            let made = RefCell::new(0);
+            lock::release(&file, |_, request| {
+                *made.borrow_mut() += 1;
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                assert_eq!(request, nix::fcntl::FcntlArg::F_OFD_SETLK(&unlock));
+                #[cfg(target_vendor = "apple")]
+                assert_eq!(request, nix::fcntl::FcntlArg::F_SETLK(&unlock));
+                answers.borrow_mut().next().unwrap()
+            });
+            assert_eq!(*made.borrow(), calls);
+        }
+        drop(file);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
