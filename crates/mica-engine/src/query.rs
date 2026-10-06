@@ -690,16 +690,19 @@ impl<V: Vfs> Evaluator<'_, V> {
             count: cap,
         };
         if let Some(limit) = &q.limit {
-            self.validate_expr(&limit.count, outer, false)?;
+            // resolveSelectStep, sqlite3.c:107925-107933: LIMIT and OFFSET resolve in an empty
+            // name context, so they see no column of this or any outer query (only a trigger's
+            // NEW and OLD).
+            self.validate_expr(&limit.count, &[], false)?;
             if let Some(offset) = &limit.offset {
-                self.validate_expr(offset, outer, false)?;
+                self.validate_expr(offset, &[], false)?;
             }
             if !describe {
-                let count = integer_limit(self.expr(&limit.count, outer, None)?)?;
+                let count = integer_limit(self.expr(&limit.count, &[], None)?)?;
                 let offset = limit
                     .offset
                     .as_ref()
-                    .map(|e| self.expr(e, outer, None).and_then(integer_limit))
+                    .map(|e| self.expr(e, &[], None).and_then(integer_limit))
                     .transpose()?
                     .unwrap_or(0)
                     .max(0);
@@ -1152,6 +1155,19 @@ impl<V: Vfs> Evaluator<'_, V> {
         // the ORDER BY terms are never evaluated and rows go out as the scan reads them.
         let ordered_scan = !grouped
             && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
+        // sqlite3.c:149527-149560: DISTINCT whose ORDER BY is its result list (same terms in the
+        // same order, ascending, no NULLS LAST, no added COLLATE) runs as GROUP BY. Over a scan in
+        // that order the group-by loop outputs a row only after computing the next row's keys: an
+        // error in the next row suppresses the row, and LIMIT is reached one row later.
+        let late = ordered_scan
+            && q.distinct
+            && keys.len() == fields.len()
+            && keys.iter().zip(order).enumerate().all(|(i, (k, t))| {
+                matches!(k.expr, OrderExpr::Output(j) if j == i)
+                    && !k.descending
+                    && k.nulls != Some(NullOrder::Last)
+                    && std::ptr::eq(strip_collate(&t.expr), strip_parentheses(&t.expr))
+            });
         let keys: &[OrderKey] = if ordered_scan { &[] } else { &keys };
         // Rows in their final order take OFFSET/LIMIT inside the loop: OFFSET rows are skipped
         // before their result columns are computed (codeOffset, sqlite3.c:142577) and the loop
@@ -1244,8 +1260,25 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             } else {
+                let mut pending = None;
                 while !window.as_ref().is_some_and(|w| w.full()) {
                     let Some(row) = cursor.next(self, outer)? else {
+                        // The group-by loop's final output (see `late`).
+                        if let Some(values) = pending.take()
+                            && !window.as_deref_mut().is_some_and(|w| w.skip())
+                        {
+                            if let Some(w) = window.as_deref_mut() {
+                                w.take();
+                            }
+                            if emit_directly && let Some(target) = insert {
+                                self.insert_row(target, values)?;
+                            } else {
+                                output.push(Output {
+                                    values,
+                                    keys: Vec::new(),
+                                });
+                            }
+                        }
                         break;
                     };
                     let scopes = scopes_with(&input.fields, &row, outer);
@@ -1282,6 +1315,14 @@ impl<V: Vfs> Evaluator<'_, V> {
                     {
                         continue;
                     }
+                    let values = if late {
+                        match pending.replace(values) {
+                            Some(previous) => previous,
+                            None => continue,
+                        }
+                    } else {
+                        values
+                    };
                     if q.distinct && window.as_deref_mut().is_some_and(|w| w.skip()) {
                         continue;
                     }
@@ -1492,7 +1533,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             let origins = vec![1; input.fields.len()];
             for expr in &exprs[1..] {
                 if self.expr_dependencies(expr, &scopes, 0, &origins)? == 0
-                    && !constant_term(expr, &scopes)?
+                    && !crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
                 {
                     return Ok(false);
                 }
@@ -2757,47 +2798,6 @@ enum ScanOrder {
         reverse: bool,
     },
 }
-/// sqlite3ExprIsConstant (exprNodeIsConstant, sqlite3.c:110693-110770): no column of any query,
-/// no subquery, no RAISE, and functions only when deterministic (EP_ConstFunc).
-fn constant_term(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
-    let mut pending = vec![expr];
-    while let Some(e) = pending.pop() {
-        if bind::constant_false(e) {
-            continue;
-        }
-        match &e.kind {
-            ExprKind::Identifier(_) => return Ok(false),
-            ExprKind::BooleanName { name, .. } => {
-                if bind::resolve(std::slice::from_ref(name), scopes)?.is_some() {
-                    return Ok(false);
-                }
-            }
-            ExprKind::Exists(_)
-            | ExprKind::Subquery(_)
-            | ExprKind::Raise { .. }
-            | ExprKind::In {
-                set: InSet::Select(_) | InSet::Table(_),
-                ..
-            } => return Ok(false),
-            ExprKind::Function(f) => {
-                let constant = f.filter.is_none()
-                    && f.order_by.is_empty()
-                    && mica_types::functions::lookup(&f.name.value, f.args.len()).is_ok_and(
-                        |info| {
-                            info.deterministic
-                                && info.evaluation != mica_types::functions::Evaluation::Aggregate
-                        },
-                    );
-                if !constant {
-                    return Ok(false);
-                }
-            }
-            _ => {}
-        }
-        pending.extend(bind::children(e));
-    }
-    Ok(true)
-}
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];
     while let Some(e) = pending.pop() {
@@ -2948,12 +2948,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 }
             }
         }
-        if let Some(l) = &q.limit {
-            mask |= self.expr_dependencies(&l.count, outer, depth, origins)?;
-            if let Some(e) = &l.offset {
-                mask |= self.expr_dependencies(e, outer, depth, origins)?;
-            }
-        }
+        // LIMIT and OFFSET cannot refer to any query's columns (see query_inner).
         Ok(mask)
     }
 }

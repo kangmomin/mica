@@ -53,7 +53,7 @@ impl<'e> ExprFrame<'e> {
             // sqlite3FindInIndex / sqlite3ExprCodeIN, sqlite3.c:111502-111517,
             // 112048-112141: small/nonconstant lists compare lazily. A larger
             // constant RHS is evaluated before the LHS to build its set.
-            inline_in = list.len() <= 2 || !in_list_constant(list, scopes)?;
+            inline_in = list.len() <= 2 || !is_constant(list, scopes)?;
             if !inline_in {
                 children.rotate_left(1);
             }
@@ -70,8 +70,10 @@ impl<'e> ExprFrame<'e> {
         })
     }
 }
-fn in_list_constant(list: &[Expr], scopes: &[Scope<'_>]) -> Result<bool> {
-    // sqlite3InRhsIsConstant / exprNodeIsConstant, sqlite3.c:111237,110714.
+/// sqlite3ExprIsConstant over every expression of `list` (exprNodeIsConstant, sqlite3.c:110714-110790):
+/// no column of any query (an unresolved double-quoted name is a string), no subquery, and functions
+/// only when deterministic. Also sqlite3InRhsIsConstant (sqlite3.c:111237).
+pub(crate) fn is_constant(list: &[Expr], scopes: &[Scope<'_>]) -> Result<bool> {
     let mut pending = list.iter().collect::<Vec<_>>();
     while let Some(expr) = pending.pop() {
         if crate::bind::constant_false(expr) {

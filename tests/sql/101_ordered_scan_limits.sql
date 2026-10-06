@@ -110,3 +110,48 @@ INSERT INTO e VALUES(3),(1),(2),(1);
 SELECT rowid, x FROM e ORDER BY rowid DESC LIMIT 2;
 SELECT rowid, x FROM e ORDER BY x LIMIT 3;
 SELECT rowid, x FROM e ORDER BY x DESC LIMIT 3;
+-- DISTINCT whose ORDER BY is its result list runs as GROUP BY (sqlite3.c:149527-149560): a row goes
+-- out only after the next row's keys are computed, so row 6's overflow suppresses row 5.
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 5;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 1 OFFSET 4;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a);
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 4;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY 1, 2 LIMIT 5;
+SELECT DISTINCT id, abs(a) AS x FROM t ORDER BY id, x LIMIT 5;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY (id), (abs(a)) ASC LIMIT 5;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) NULLS FIRST LIMIT 5;
+-- Not the result list: a different direction, NULLS LAST, an added COLLATE, fewer terms.
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id DESC, abs(a) LIMIT 3;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) NULLS LAST LIMIT 5;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id COLLATE NOCASE, abs(a) LIMIT 5;
+SELECT DISTINCT id, abs(a) FROM t ORDER BY id LIMIT 5;
+SELECT DISTINCT * FROM t ORDER BY 1, 2, 3, 4 LIMIT 3;
+CREATE TABLE ins(x, y);
+INSERT OR FAIL INTO ins SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a);
+SELECT * FROM ins;
+-- Trailing terms after the rowid: subqueries and non-deterministic functions keep the sorter.
+SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808)) LIMIT 2;
+SELECT id FROM t ORDER BY id, 5 IN (SELECT abs(-9223372036854775808)) LIMIT 2;
+SELECT (SELECT id FROM t ORDER BY id DESC, (SELECT abs(-9223372036854775808)));
+SELECT count(*) FROM (SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808)));
+SELECT id, abs(a) FROM t ORDER BY id DESC, (SELECT 1);
+SELECT id, abs(a) FROM t ORDER BY id, total_changes();
+SELECT id FROM t ORDER BY id DESC, a + (SELECT abs(-9223372036854775808)) LIMIT 2;
+SELECT id FROM t ORDER BY id, "nosuch" LIMIT 2;
+SELECT id FROM t ORDER BY id, ?1 LIMIT 2;
+-- LIMIT and OFFSET see no column of any query (sqlite3.c:107925-107933), only a trigger's NEW/OLD.
+SELECT (SELECT a FROM t LIMIT (SELECT z)) FROM (SELECT 1 AS z);
+SELECT z, (SELECT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET z) FROM (SELECT 1 AS z);
+SELECT id, (SELECT abs(a) FROM t AS x ORDER BY x.id DESC LIMIT 1 OFFSET t.id) FROM t ORDER BY id;
+SELECT 1 LIMIT (SELECT count(*) FROM t);
+CREATE TABLE lg(v);
+CREATE TRIGGER lg_new AFTER INSERT ON lg WHEN new.v = 2 BEGIN
+  INSERT INTO lg SELECT id + 100 FROM t ORDER BY id LIMIT new.v;
+END;
+INSERT INTO lg VALUES(2);
+SELECT * FROM lg ORDER BY v;
+CREATE TRIGGER lg_bare AFTER INSERT ON lg WHEN new.v = 3 BEGIN
+  INSERT INTO lg SELECT id FROM t LIMIT v;
+END;
+INSERT INTO lg VALUES(3);
+SELECT * FROM lg ORDER BY v;
