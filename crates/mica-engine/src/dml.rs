@@ -55,16 +55,28 @@ impl<V: Vfs> Evaluator<'_, V> {
             .is_empty();
         let policy = self.trigger_conflict.or(insert.conflict);
         let aborts = |default| policy.unwrap_or(default) == Conflict::Abort;
-        self.state.statement_may_abort |=
-            table.columns.iter().any(|c| c.not_null.is_some_and(aborts))
-                || (!table.checks.is_empty()
-                    && matches!(policy, None | Some(Conflict::Abort | Conflict::Replace)))
-                || self
-                    .state
-                    .schema(table.schema)
-                    .indexes(&table.name)
-                    .iter()
-                    .any(|i| i.unique && aborts(i.conflict));
+        // sqlite3Insert passes ipkColumn>=0 as pkChng (sqlite3.c:133437): a
+        // supplied rowid gets a uniqueness check (134105-134113) whose ABORT
+        // halt marks the program mayAbort (sqlite3HaltConstraint, 125900).
+        let rowid_supplied = match &insert.source {
+            InsertSource::DefaultValues => false,
+            InsertSource::Select(_) if insert.columns.is_empty() => table.rowid_alias.is_some(),
+            InsertSource::Select(_) => insert.columns.iter().any(|n| {
+                table
+                    .target(&n.value)
+                    .is_some_and(|i| i == table.columns.len() || Some(i) == table.rowid_alias)
+            }),
+        };
+        self.state.statement_may_abort |= (rowid_supplied && aborts(table.rowid_conflict))
+            || table.columns.iter().any(|c| c.not_null.is_some_and(aborts))
+            || (!table.checks.is_empty()
+                && matches!(policy, None | Some(Conflict::Abort | Conflict::Replace)))
+            || self
+                .state
+                .schema(table.schema)
+                .indexes(&table.name)
+                .iter()
+                .any(|i| i.unique && aborts(i.conflict));
     }
     pub(crate) fn register_autoincrement(&mut self, table: &Table) -> Result<()> {
         if !table.autoincrement
