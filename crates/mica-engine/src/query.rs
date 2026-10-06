@@ -1147,6 +1147,14 @@ impl<V: Vfs> Evaluator<'_, V> {
         };
         let ordered_source = !grouped
             && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
+        // A lazily ordered scan delivers rows in their final order, so like SQLite's loop
+        // (OP_DecrJumpZero after each row, sqlite3.c:142864-142871) it ends once LIMIT and
+        // OFFSET are met; later rows are never read or evaluated.
+        let scan_cap = if ordered_source && input.loops.first().is_some_and(|l| l.order.is_some()) {
+            sort_limit
+        } else {
+            None
+        };
         let emit_directly =
             insert.is_some() && (keys.is_empty() || ordered_source || ordered_groups);
         let mut sort_window = if insert.is_some() && !emit_directly {
@@ -1239,7 +1247,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             } else {
-                while !window.as_ref().is_some_and(|w| w.full()) {
+                while !window.as_ref().is_some_and(|w| w.full())
+                    && !scan_cap.is_some_and(|cap| output.len() >= cap)
+                {
                     let Some(row) = cursor.next(self, outer)? else {
                         break;
                     };
@@ -1427,9 +1437,6 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(false);
         }
         let item = &q.from[0];
-        if !inserting && matches!(item.indexed, Some(Indexed::NotIndexed)) {
-            return Ok(false);
-        }
         let TableSource::Table(name) = &item.source else {
             return Ok(false);
         };
@@ -1437,7 +1444,9 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(false);
         };
         let scopes = scopes_with(&input.fields, &[], outer);
+        // Leading keys that name a column of the table; a later key that does not ends the list.
         let mut columns = Vec::new();
+        let mut nulls_in_order = true;
         for key in keys {
             let expr = match &key.expr {
                 OrderExpr::Expr(e) => e.clone(),
@@ -1447,25 +1456,39 @@ impl<V: Vfs> Evaluator<'_, V> {
                 )?,
             };
             let ExprKind::Identifier(names) = &strip_collate(&expr).kind else {
-                return Ok(false);
+                break;
             };
             let Some((0, column)) = bind::resolve(names, &scopes)? else {
-                return Ok(false);
+                break;
             };
-            if key
+            nulls_in_order &= !key
                 .nulls
-                .is_some_and(|n| (n == NullOrder::First) == key.descending)
-            {
-                return Ok(false);
-            }
+                .is_some_and(|n| (n == NullOrder::First) == key.descending);
             columns.push(column);
+        }
+        let rowid = |c: &usize| table.rowid_alias == Some(*c) || *c == table.columns.len();
+        // wherePathSatisfiesOrderBy: the rowid is unique and never NULL, so a leading rowid key
+        // orders the rows completely, whatever follows it and whatever its collation or NULLS
+        // clause (O2: SCAN t for ORDER BY id COLLATE NOCASE, id NULLS LAST, id DESC, v).
+        if !inserting
+            && self.read_only
+            && !matches!(item.indexed, Some(Indexed::By(_)))
+            && columns.first().is_some_and(rowid)
+        {
+            if let Some(l) = input.loops.first_mut() {
+                l.order = Some(ScanOrder::Rowid {
+                    reverse: keys[0].descending,
+                });
+            }
+            return Ok(true);
+        }
+        if columns.len() != keys.len() || !nulls_in_order {
+            return Ok(false);
         }
         if inserting
             && !matches!(item.indexed, Some(Indexed::By(_)))
             && columns.len() == 1
-            && columns
-                .first()
-                .is_some_and(|c| table.rowid_alias == Some(*c) || *c == table.columns.len())
+            && columns.first().is_some_and(rowid)
         {
             let mut rows = self.table_rows(&table)?;
             if keys.first().is_some_and(|k| k.descending) {
@@ -1509,6 +1532,12 @@ impl<V: Vfs> Evaluator<'_, V> {
                 })
             {
                 continue;
+            }
+            if !inserting && self.read_only {
+                if let Some(l) = input.loops.first_mut() {
+                    l.order = Some(ScanOrder::Index { index, reverse });
+                }
+                return Ok(true);
             }
             let rows = self.index_rows(&table, &index, reverse)?;
             if let Some(l) = input.loops.first_mut() {
@@ -2041,6 +2070,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 filters: Vec::new(),
                 probes: Vec::new(),
                 cache: None,
+                order: None,
             });
             for (l, r) in pairs {
                 let expr = Expr {
@@ -2694,6 +2724,13 @@ struct JoinLoop {
     filters: Vec<Expr>,
     probes: Vec<Expr>,
     cache: Option<Rc<Vec<Vec<Value>>>>,
+    /// Read the table in this order, lazily, because the order satisfies ORDER BY.
+    order: Option<ScanOrder>,
+}
+#[derive(Clone)]
+enum ScanOrder {
+    Rowid { reverse: bool },
+    Index { index: catalog::Index, reverse: bool },
 }
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];
@@ -2916,9 +2953,10 @@ impl JoinPlan {
                 .ok_or_else(crate::corrupt)?;
             if mask == 1u64 << i
                 && !self.loops[i].left
-                // Ordering/grouping caches contain unfiltered rows. Predicates
-                // newly moved from HAVING must still run on each candidate.
+                // Ordered scans and ordering/grouping caches return unfiltered rows.
+                // Predicates newly moved from HAVING must still run on each candidate.
                 && self.loops[i].cache.is_none()
+                && self.loops[i].order.is_none()
                 && !matches!(self.loops[i].item.source, TableSource::Group(_))
                 && cacheable_predicate(&expr)
             {
@@ -2945,11 +2983,76 @@ enum SourceRows {
         next: usize,
     },
     Table(Box<TableScan>),
+    Ordered(Box<OrderedScan>),
     Group(Box<JoinCursor>),
 }
 struct TableScan {
     table: Table,
     records: catalog::RecordCursor<mica_storage::paged_btree::PagedCursor>,
+}
+/// Rows of a table in rowid order or in the order of one of its indexes, read one at a time.
+struct OrderedScan {
+    table: Table,
+    index: Option<mica_storage::paged_btree::PagedCursor>,
+    rows: mica_storage::paged_btree::PagedCursor,
+    reverse: bool,
+    started: bool,
+    done: bool,
+    bytes: Vec<u8>,
+}
+impl OrderedScan {
+    fn open<V: Vfs>(eval: &mut Evaluator<'_, V>, table: Table, order: &ScanOrder) -> Result<Self> {
+        let db = eval.state.database(table.schema);
+        let (index, reverse) = match order {
+            ScanOrder::Rowid { reverse } => (None, *reverse),
+            ScanOrder::Index { index, reverse } => {
+                (Some(db.index_cursor(index.root, &index.spec)?), *reverse)
+            }
+        };
+        let rows = db.table_cursor(table.root)?;
+        Ok(Self {
+            table,
+            index,
+            rows,
+            reverse,
+            started: false,
+            done: false,
+            bytes: Vec::new(),
+        })
+    }
+    fn next<V: Vfs>(&mut self, eval: &mut Evaluator<'_, V>) -> Result<Option<Vec<Value>>> {
+        use mica_storage::btree::SeekOp;
+        let db = eval.state.database(self.table.schema);
+        while !self.done {
+            let cursor = match &mut self.index {
+                Some(c) => c,
+                None => &mut self.rows,
+            };
+            // OP_Prev (sqlite3.c:158195) reverses the entire order, including equal-key rowids.
+            let valid = match (self.started, self.reverse) {
+                (false, false) => db.first(cursor)?,
+                (false, true) => db.last(cursor)?,
+                (true, false) => db.next(cursor)?,
+                (true, true) => db.prev(cursor)?,
+            };
+            self.started = true;
+            if !valid {
+                self.done = true;
+                break;
+            }
+            let rowid = db.rowid(cursor)?;
+            // As index_rows: an index entry whose row is missing yields no row.
+            if self.index.is_some() && !db.seek_rowid(&mut self.rows, rowid, SeekOp::Eq)? {
+                continue;
+            }
+            db.payload(&mut self.rows, &mut self.bytes)?;
+            return self
+                .table
+                .record_values(rowid, catalog::decode_record(&self.bytes)?)
+                .map(Some);
+        }
+        Ok(None)
+    }
 }
 impl SourceRows {
     fn next<V: Vfs>(
@@ -2968,6 +3071,7 @@ impl SourceRows {
                 .next(eval.state.database(scan.table.schema))?
                 .map(|(rowid, values)| scan.table.record_values(rowid, values))
                 .transpose(),
+            Self::Ordered(scan) => scan.next(eval),
             Self::Group(c) => c.next(eval, outer),
         }
     }
@@ -3040,6 +3144,12 @@ impl JoinCursor {
                     let mut plan = eval.join_plan(items, outer)?;
                     plan.schedule(eval, None, outer)?;
                     SourceRows::Group(Box::new(Self::new(plan)))
+                } else if let Some(order) = &l.order {
+                    let TableSource::Table(name) = &l.item.source else {
+                        return Err(crate::corrupt());
+                    };
+                    let table = eval.lookup_table(name)?.ok_or_else(crate::corrupt)?;
+                    SourceRows::Ordered(Box::new(OrderedScan::open(eval, table, order)?))
                 } else {
                     let scopes = scopes_with(&self.plan.fields, &self.row, outer);
                     let local = !l.local.is_empty();
