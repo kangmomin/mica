@@ -9,7 +9,11 @@ use crate::{
 use mica_sql::ast::*;
 use mica_storage::vfs::Vfs;
 use mica_types::{Affinity, Collation, Result, Value, cmp::raw_cmp, convert, ops};
-use std::{cmp::Ordering, collections::BinaryHeap, rc::Rc};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, btree_map::Entry},
+    rc::Rc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Field {
@@ -270,6 +274,26 @@ pub(crate) fn compare_rows(a: &[Value], b: &[Value], fields: &[Field]) -> Orderi
     }
     a.len().cmp(&b.len())
 }
+/// A row ordered by [`compare_rows`] under fixed per-column collations. Rows that the
+/// DISTINCT, GROUP BY and compound searches treat as equal share one entry of an ordered set
+/// or map, so a lookup is logarithmic rather than a scan of every key seen so far.
+struct RowKey<'a>(Vec<Value>, &'a [Field]);
+impl Ord for RowKey<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_rows(&self.0, &other.0, self.1)
+    }
+}
+impl PartialOrd for RowKey<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for RowKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for RowKey<'_> {}
 
 impl<V: Vfs> Evaluator<'_, V> {
     fn cached_site(&self, span: Span, mode: u8) -> Option<usize> {
@@ -816,15 +840,24 @@ impl<V: Vfs> Evaluator<'_, V> {
             match op {
                 CompoundOp::UnionAll => result.rows.extend(right.rows),
                 CompoundOp::Union => {
-                    for row in right.rows {
-                        if let Some(i) = result
-                            .rows
-                            .iter()
-                            .position(|r| compare_rows(r, &row, &result.fields) == Ordering::Equal)
-                        {
-                            result.rows[i] = row
-                        } else {
-                            result.rows.push(row)
+                    // Both arms are sorted and free of duplicates (above), so one merge pass
+                    // replaces the equal left row with the right one, as set insertion does.
+                    let mut left = std::mem::take(&mut result.rows).into_iter().peekable();
+                    let mut right_rows = right.rows.into_iter().peekable();
+                    loop {
+                        let order = match (left.peek(), right_rows.peek()) {
+                            (Some(l), Some(r)) => compare_rows(l, r, &result.fields),
+                            (Some(_), None) => Ordering::Less,
+                            (None, Some(_)) => Ordering::Greater,
+                            (None, None) => break,
+                        };
+                        match order {
+                            Ordering::Less => result.rows.extend(left.next()),
+                            Ordering::Equal => {
+                                left.next();
+                                result.rows.extend(right_rows.next());
+                            }
+                            Ordering::Greater => result.rows.extend(right_rows.next()),
                         }
                     }
                     result
@@ -838,8 +871,8 @@ impl<V: Vfs> Evaluator<'_, V> {
                     result.rows.retain(|row| {
                         right
                             .rows
-                            .iter()
-                            .any(|r| compare_rows(row, r, &result.fields) == Ordering::Equal)
+                            .binary_search_by(|r| compare_rows(r, row, &result.fields))
+                            .is_ok()
                             == (*op == CompoundOp::Intersect)
                     });
                     result
@@ -1154,7 +1187,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         let mut sorter: BinaryHeap<SorterRow<'_>> = BinaryHeap::new();
         let mut sequence = 0usize;
         let evaluation = (|| {
-            let mut distinct_rows: Vec<Vec<Value>> = Vec::new();
+            let mut distinct_rows = BTreeSet::new();
             if grouped {
                 let groups = self.aggregate_rows(
                     &mut cursor,
@@ -1183,14 +1216,11 @@ impl<V: Vfs> Evaluator<'_, V> {
                     } else {
                         self.project(&projections, &row, &scopes, Some(&aggs))?
                     };
-                    if q.distinct && !discard {
-                        if distinct_rows
-                            .iter()
-                            .any(|r| compare_rows(r, &values, &fields) == Ordering::Equal)
-                        {
-                            continue;
-                        }
-                        distinct_rows.push(values.clone());
+                    if q.distinct
+                        && !discard
+                        && !distinct_rows.insert(RowKey(values.clone(), &fields))
+                    {
+                        continue;
                     }
                     if q.distinct && window.as_deref_mut().is_some_and(|w| w.skip()) {
                         continue;
@@ -1241,14 +1271,11 @@ impl<V: Vfs> Evaluator<'_, V> {
                     } else {
                         self.project(&projections, &row, &scopes, None)?
                     };
-                    if q.distinct && !discard {
-                        if distinct_rows
-                            .iter()
-                            .any(|r| compare_rows(r, &values, &fields) == Ordering::Equal)
-                        {
-                            continue;
-                        }
-                        distinct_rows.push(values.clone());
+                    if q.distinct
+                        && !discard
+                        && !distinct_rows.insert(RowKey(values.clone(), &fields))
+                    {
+                        continue;
                     }
                     if q.distinct && window.as_deref_mut().is_some_and(|w| w.skip()) {
                         continue;
@@ -1635,12 +1662,16 @@ impl<V: Vfs> Evaluator<'_, V> {
             });
         }
         let mut groups = Vec::new();
+        let mut positions = BTreeMap::new();
+        // (group position, aggregate index, arguments) already stepped by a DISTINCT aggregate.
+        let mut distinct = BTreeSet::new();
         if group_by.is_empty() {
             groups.push(AggregateGroup::new(
                 Vec::new(),
                 vec![Value::Null; fields.len()],
                 &specs,
             ));
+            positions.insert(RowKey(Vec::new(), &group_fields), 0);
         }
         while let Some(row) = cursor.next(self, outer)? {
             let scopes = scopes_with(fields, &row, outer);
@@ -1648,19 +1679,23 @@ impl<V: Vfs> Evaluator<'_, V> {
                 .iter()
                 .map(|e| self.expr(e, &scopes, None))
                 .collect::<Result<Vec<_>>>()?;
-            let position = groups
-                .iter()
-                .position(|g| compare_rows(&g.key, &key, &group_fields) == Ordering::Equal);
-            let position = position.unwrap_or_else(|| {
-                groups.push(AggregateGroup::new(key, row.clone(), &specs));
-                groups.len() - 1
-            });
+            let position = match positions.entry(RowKey(key, &group_fields)) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    groups.push(AggregateGroup::new(
+                        entry.key().0.clone(),
+                        row.clone(),
+                        &specs,
+                    ));
+                    *entry.insert(groups.len() - 1)
+                }
+            };
             let group = &mut groups[position];
             if !group.seen {
                 group.row.clone_from(&row);
                 group.seen = true;
             }
-            for (state, spec) in group.states.iter_mut().zip(&specs) {
+            for (index, (state, spec)) in group.states.iter_mut().zip(&specs).enumerate() {
                 let f = spec.function;
                 if let Some(e) = &f.filter
                     && ops::truth(&self.predicate_expr(e, &scopes, None)?) != Some(true)
@@ -1672,15 +1707,10 @@ impl<V: Vfs> Evaluator<'_, V> {
                     .iter()
                     .map(|e| self.expr(e, &scopes, None))
                     .collect::<Result<Vec<_>>>()?;
-                if f.distinct {
-                    if state
-                        .distinct
-                        .iter()
-                        .any(|a| compare_rows(a, &args, &spec.arg_fields) == Ordering::Equal)
-                    {
-                        continue;
-                    }
-                    state.distinct.push(args.clone());
+                if f.distinct
+                    && !distinct.insert((position, index, RowKey(args.clone(), &spec.arg_fields)))
+                {
+                    continue;
                 }
                 if spec.keys.is_empty() {
                     state.step(&args, &row, spec.minmax)?;
@@ -3174,7 +3204,6 @@ struct AggregateSpec<'a> {
 struct AggregateState {
     id: (usize, usize),
     value: mica_types::aggregate::Aggregate,
-    distinct: Vec<Vec<Value>>,
     ordered: Vec<(Output, Vec<Value>)>,
     representative: Option<Vec<Value>>,
     chosen: bool,
@@ -3206,7 +3235,6 @@ impl AggregateGroup {
                 .map(|s| AggregateState {
                     id: s.id,
                     value: s.initial.clone(),
-                    distinct: Vec::new(),
                     ordered: Vec::new(),
                     representative: None,
                     chosen: false,
