@@ -1022,6 +1022,7 @@ pub(crate) struct RecordCursor<C> {
     bytes: Vec<u8>,
     started: bool,
     done: bool,
+    reverse: bool,
 }
 impl<C> RecordCursor<C> {
     pub(crate) fn open(db: &mut (impl Btree<Cursor = C> + ?Sized), root: u32) -> Result<Self> {
@@ -1032,7 +1033,14 @@ impl<C> RecordCursor<C> {
             bytes: Vec::new(),
             started: false,
             done: false,
+            reverse: false,
         })
+    }
+
+    /// Scans from the largest rowid down, as OP_Last/OP_Prev do (sqlite3.c:98709, 98914).
+    pub(crate) fn reversed(mut self) -> Self {
+        self.reverse = true;
+        self
     }
 
     pub(crate) fn next(
@@ -1042,11 +1050,17 @@ impl<C> RecordCursor<C> {
         if self.done {
             return Ok(None);
         }
-        let valid = if self.started {
-            db.next(&mut self.cursor)?
-        } else {
-            self.started = true;
-            db.first(&mut self.cursor)?
+        let valid = match (self.started, self.reverse) {
+            (true, false) => db.next(&mut self.cursor)?,
+            (true, true) => db.prev(&mut self.cursor)?,
+            (false, reverse) => {
+                self.started = true;
+                if reverse {
+                    db.last(&mut self.cursor)?
+                } else {
+                    db.first(&mut self.cursor)?
+                }
+            }
         };
         if !valid {
             self.done = true;

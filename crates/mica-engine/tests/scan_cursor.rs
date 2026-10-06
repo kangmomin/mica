@@ -49,6 +49,214 @@ fn limit_does_not_read_the_next_leaf_and_errors_follow_prior_rows() {
 }
 
 #[test]
+fn rowid_order_scans_read_only_the_leaf_they_stop_in() {
+    let vfs = MemoryVfs::new();
+    let db = Connection::open(vfs.clone(), "scan.db", OpenOptions::default()).unwrap();
+    run(
+        &db,
+        "PRAGMA page_size=512; CREATE TABLE t(a); INSERT INTO t VALUES(zeroblob(300)),(zeroblob(300));",
+    );
+    db.close().unwrap();
+    let bytes = vfs.file_bytes("scan.db").unwrap();
+    // Root page 2 is interior; its first cell points to the left leaf, its header to the right.
+    assert_eq!(bytes[512], 5);
+    let cell = 512 + usize::from(u16::from_be_bytes(bytes[524..526].try_into().unwrap()));
+    let left = u32::from_be_bytes(bytes[cell..cell + 4].try_into().unwrap()) as usize;
+    let right = u32::from_be_bytes(bytes[520..524].try_into().unwrap()) as usize;
+    // O2 on the same files: ORDER BY rowid [DESC] LIMIT 1 and min()/max() return the row of the
+    // intact leaf, and the unlimited scan returns it before reporting SQLITE_CORRUPT.
+    for (damaged, kept, order, aggregate) in [(left, 2, "DESC", "max"), (right, 1, "ASC", "min")] {
+        let mut broken = bytes.clone();
+        broken[(damaged - 1) * 512] = 0;
+        vfs.set_file_bytes("scan.db", broken);
+        let db = Connection::open(vfs.clone(), "scan.db", OpenOptions::default()).unwrap();
+        let row = vec![vec![Value::Integer(kept)]];
+        let limited = format!("SELECT rowid FROM t ORDER BY rowid {order} LIMIT 1");
+        assert_eq!(run(&db, &limited), row);
+        assert_eq!(run(&db, &format!("SELECT {aggregate}(rowid) FROM t")), row);
+        let sql = format!("SELECT rowid FROM t ORDER BY rowid {order}");
+        let (mut s, _) = db.prepare(&sql).unwrap().unwrap();
+        assert_eq!(s.step().unwrap(), Step::Row);
+        assert_eq!(s.column(0).unwrap().to_owned(), Value::Integer(kept));
+        assert_eq!(s.step().unwrap_err().code, ResultCode::Corrupt);
+        drop(s);
+        db.close().unwrap();
+    }
+}
+
+fn outcome(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>, ResultCode> {
+    let (mut s, _) = db.prepare(sql).map_err(|e| e.code)?.unwrap();
+    let mut rows = Vec::new();
+    while s.step().map_err(|e| e.code)? == Step::Row {
+        rows.push(
+            (0..s.column_count())
+                .map(|i| s.column(i).unwrap().to_owned())
+                .collect(),
+        );
+    }
+    Ok(rows)
+}
+
+#[test]
+fn early_stops_are_withheld_where_sqlite_evaluates_more() {
+    let vfs = MemoryVfs::new();
+    let db = Connection::open(vfs.clone(), "scan.db", OpenOptions::default()).unwrap();
+    run(
+        &db,
+        "PRAGMA page_size=512; CREATE TABLE t(a, b INT, k INT NOT NULL, \"true\" INT);
+         INSERT INTO t VALUES(zeroblob(300), 12, 7, 1),(zeroblob(300), 13, 7, 1);
+         CREATE TABLE o(k INT); INSERT INTO o VALUES(7);",
+    );
+    db.close().unwrap();
+    let mut bytes = vfs.file_bytes("scan.db").unwrap();
+    assert_eq!(bytes[512], 5);
+    let right = u32::from_be_bytes(bytes[520..524].try_into().unwrap()) as usize;
+    bytes[(right - 1) * 512] = 0;
+    vfs.set_file_bytes("scan.db", bytes);
+    let db = Connection::open(vfs, "scan.db", OpenOptions::default()).unwrap();
+    // Each first query keeps the full scan, which reaches the damaged leaf, because SQLite may
+    // evaluate more than a scan that stops at row 1; its control stops in the first leaf.
+    let one = |row: Vec<Value>| Ok(vec![row]);
+    let i = Value::Integer;
+    for (excluded, control, expected) in [
+        // A cacheable term after another one: Mica evaluates WHERE out of order.
+        (
+            "SELECT rowid FROM t WHERE abs(b) > 0 AND k = 7 ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE k = 7 AND abs(b) > 0 ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        // Constant propagation makes the IN list constant.
+        (
+            "SELECT rowid FROM t WHERE b = 12 AND b IN (b, 99, 100) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE b = 12 AND k IN (k, 99, 100) ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE b IN (12) AND b IN (b, 99, 100)",
+            "SELECT min(rowid) FROM t WHERE b IN (12) AND k IN (k, 99, 100)",
+            vec![i(1)],
+        ),
+        // Below the top level an equality may drive an automatic index, also one SQLite derives
+        // from `x=y OR x=y` or from a one-element IN list; IS NULL cannot.
+        (
+            "SELECT (SELECT s.rowid FROM t AS s WHERE s.k = 7 ORDER BY s.rowid LIMIT 1) FROM o",
+            "SELECT (SELECT s.rowid FROM t AS s NOT INDEXED WHERE s.k = 7 ORDER BY s.rowid LIMIT 1) FROM o",
+            vec![i(1)],
+        ),
+        (
+            "SELECT (SELECT min(s.rowid) FROM t AS s WHERE (s.k = 7 OR s.k = 7) AND s.b < 13) FROM o",
+            "SELECT (SELECT min(s.rowid) FROM t AS s NOT INDEXED WHERE (s.k = 7 OR s.k = 7) AND s.b < 13) FROM o",
+            vec![i(1)],
+        ),
+        (
+            "SELECT (SELECT min(s.rowid) FROM t AS s WHERE s.k IN (7) AND s.b < 13) FROM o",
+            "SELECT (SELECT min(s.rowid) FROM t AS s WHERE s.k IN (7, 8) AND s.b < 13) FROM o",
+            vec![i(1)],
+        ),
+        (
+            "SELECT (SELECT s.rowid FROM t AS s WHERE s.b IS 12 ORDER BY s.rowid LIMIT 1) FROM o",
+            "SELECT (SELECT s.rowid FROM t AS s WHERE s.b IS NULL OR s.b < 13 ORDER BY s.rowid LIMIT 1) FROM o",
+            vec![i(1)],
+        ),
+        // The outer WHERE may turn an outer column into a constant.
+        (
+            "SELECT (SELECT s.rowid FROM t AS s WHERE s.k > o.k - 1 ORDER BY s.rowid LIMIT 1) FROM o",
+            "SELECT (SELECT s.rowid FROM t AS s WHERE s.k > 6 ORDER BY s.rowid LIMIT 1) FROM o",
+            vec![i(1)],
+        ),
+        (
+            "SELECT (SELECT s.rowid + o.k FROM t AS s ORDER BY s.rowid LIMIT 1) FROM o",
+            "SELECT (SELECT s.rowid + 7 FROM t AS s ORDER BY s.rowid LIMIT 1) FROM o",
+            vec![i(8)],
+        ),
+        // Only a simple SELECT qualifies.
+        (
+            "SELECT min(rowid) FROM t UNION ALL SELECT 5",
+            "SELECT min(rowid) FROM t",
+            vec![i(1)],
+        ),
+        // A subquery without a row limit may be rewritten by the outer query.
+        (
+            "SELECT m FROM (SELECT min(rowid) AS m FROM t)",
+            "SELECT m FROM (SELECT min(rowid) AS m FROM t LIMIT 1)",
+            vec![i(1)],
+        ),
+        // COLLATE below a term's root or in a CASE/iif condition is evaluated as a value.
+        (
+            "SELECT rowid FROM t WHERE NOT ((b = 13 AND k = 7) COLLATE BINARY) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE (b = 12 AND k = 7) COLLATE BINARY ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE b = 12 OR (k = 8 AND b = 13) COLLATE BINARY",
+            "SELECT min(rowid) FROM t WHERE b = 12 OR (k = 8 AND b = 13)",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, CASE WHEN (b = 13 AND k = 7) COLLATE BINARY THEN 1 END FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, CASE WHEN b = 13 AND k = 7 THEN 1 END FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), Value::Null],
+        ),
+        (
+            "SELECT rowid, iif((b = 13) COLLATE BINARY, 1, 0) FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, iif(b = 13, 1, 0) FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(0)],
+        ),
+        // A constant concatenation is evaluated before the scan.
+        (
+            "SELECT rowid, b + ('1' || '2') FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, b || '2' FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), Value::text("122")],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE b = 12 OR b = ('1' || '2')",
+            "SELECT min(rowid) FROM t WHERE b = 12 OR b = 1 + 2",
+            vec![i(1)],
+        ),
+        // A double-quoted name that binds no column is a string constant.
+        (
+            "SELECT rowid, b + (\"x\" || '2') FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, b + (\"b\" || '2') FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(134)],
+        ),
+        (
+            "SELECT rowid FROM t WHERE k = \"7\" AND k IN (k, 99, 100) ORDER BY rowid LIMIT 1",
+            "SELECT rowid FROM t WHERE k = \"k\" AND k IN (k, 99, 100) ORDER BY rowid LIMIT 1",
+            vec![i(1)],
+        ),
+        // A null test of a NOT NULL column or of the rowid is a constant for SQLite.
+        (
+            "SELECT rowid, k IS NULL FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, b IS NULL FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(0)],
+        ),
+        (
+            "SELECT min(rowid) FROM t WHERE +k IS NOT NULL",
+            "SELECT min(rowid) FROM t WHERE +b IS NOT NULL",
+            vec![i(1)],
+        ),
+        (
+            "SELECT rowid, rowid ISNULL FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, (rowid + 0) ISNULL FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(0)],
+        ),
+        // TRUE bound to a column.
+        (
+            "SELECT rowid, true FROM t ORDER BY rowid LIMIT 1",
+            "SELECT rowid, \"true\" FROM t ORDER BY rowid LIMIT 1",
+            vec![i(1), i(1)],
+        ),
+    ] {
+        assert_eq!(
+            outcome(&db, excluded),
+            Err(ResultCode::Corrupt),
+            "{excluded}"
+        );
+        assert_eq!(outcome(&db, control), one(expected), "{control}");
+    }
+}
+
+#[test]
 fn streamed_records_expand_defaults_and_restore_real_affinity() {
     let vfs = MemoryVfs::new();
     let db = Connection::open(vfs.clone(), "scan.db", OpenOptions::default()).unwrap();

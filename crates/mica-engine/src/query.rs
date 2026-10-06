@@ -182,6 +182,24 @@ impl Ord for SorterRow<'_> {
 struct RowWindow {
     offset: usize,
     count: Option<usize>,
+    /// The window follows the query's ORDER BY: only a scan that already produces rows in that
+    /// order may apply it (`RowidScan`), and then it sets `applied`.
+    ordered: bool,
+    applied: bool,
+}
+/// What `rowid_scan` checks: ORDER BY keys of a query without aggregates, or the aggregates of
+/// an ungrouped query without ORDER BY.
+enum RowidShape<'a> {
+    Order(&'a [OrderKey]),
+    MinMax(&'a [&'a Expr]),
+}
+/// How a query reads a table that SQLite can only scan in rowid order (`rowid_scan`).
+#[derive(Clone, Copy)]
+struct RowidScan {
+    /// From the largest rowid down: ORDER BY rowid DESC, or max().
+    descending: bool,
+    /// min()/max() of the rowid: the first row that satisfies WHERE decides the result.
+    first_only: bool,
 }
 struct CoreOptions<'a> {
     describe: bool,
@@ -688,6 +706,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         let mut window = RowWindow {
             offset: 0,
             count: cap,
+            ..RowWindow::default()
         };
         if let Some(limit) = &q.limit {
             self.validate_expr(&limit.count, outer, false)?;
@@ -724,6 +743,8 @@ impl<V: Vfs> Evaluator<'_, V> {
         let streaming = (!ordered && union_all) || (simple && insert.is_some());
         let core_insert = if streaming { insert } else { None };
         let discard = exists && union_all;
+        // select_core applies this window itself when the scan is already in ORDER BY order.
+        window.ordered = simple && ordered && insert.is_none() && !describe;
         // OP_OffsetLimit, sqlite3.c:100082-100100: overflow disables the cap.
         let sort_limit = if simple && ordered {
             window
@@ -740,14 +761,18 @@ impl<V: Vfs> Evaluator<'_, V> {
             CoreOptions {
                 describe,
                 sort: simple && (!exists || describe),
-                window: if streaming { Some(&mut window) } else { None },
+                window: if streaming || window.ordered {
+                    Some(&mut window)
+                } else {
+                    None
+                },
                 sort_limit,
                 discard,
                 insert: core_insert,
             },
         )?;
         if let Some(e) = result.failure.take() {
-            if !ordered && union_all {
+            if (!ordered && union_all) || window.applied {
                 result.failure = Some(e);
                 return Ok(result);
             } else {
@@ -908,7 +933,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 result.rows = output.into_iter().map(|o| o.values).collect();
             }
         }
-        if !describe && !streaming {
+        if !describe && !streaming && !window.applied {
             window.apply(&mut result.rows);
         }
         if converted && let Some(compound) = &mut result.compound {
@@ -936,13 +961,14 @@ impl<V: Vfs> Evaluator<'_, V> {
         let CoreOptions {
             describe,
             sort,
-            mut window,
+            window,
             sort_limit,
             discard,
             insert,
         } = options;
         match core {
             SelectCore::Values(rows) => {
+                let mut window = window.filter(|w| !w.ordered);
                 for row in rows {
                     catalog::check_column_count(row.len(), "result set")?;
                 }
@@ -1169,7 +1195,47 @@ impl<V: Vfs> Evaluator<'_, V> {
             && aggregate_exprs.iter().all(|e| {
                 matches!(&e.kind, ExprKind::Function(f) if !f.distinct && f.order_by.is_empty())
             });
-        let bounded_sort = if cursor.stream_table && !grouped && !ordered_source {
+        // An ORDER BY led by the rowid needs no sorter, and min()/max() of the rowid stops at the
+        // first row, when SQLite's only plan is a rowid-order scan (rowid_scan). Only a simple
+        // SELECT (`sort`) qualifies. wherePathSatisfiesOrderBy, sqlite3.c:165517-165519: at most
+        // 63 terms. A subquery needs a row limit: without one its ORDER BY may be dropped
+        // (149215-149245) and an outer WHERE pushed into it (146939-146940) becomes a HAVING that
+        // disables min/max (146978-147001).
+        let shape = if !cursor.stream_table
+            || !sort
+            || insert.is_some()
+            || discard
+            || (self.depth > 1 && window.as_ref().is_none_or(|w| w.count.is_none()))
+        {
+            None
+        } else if !grouped && !keys.is_empty() && order.len() < 64 {
+            Some(RowidShape::Order(&keys))
+        } else if grouped && group_by.is_empty() && having.is_none() && order.is_empty() {
+            Some(RowidShape::MinMax(&aggregate_exprs))
+        } else {
+            None
+        };
+        let scan = match shape {
+            Some(shape) => {
+                self.rowid_scan(q, &cursor.plan, &projections, &input_fields, shape, outer)?
+            }
+            None => None,
+        };
+        let ordered_scan = scan.is_some_and(|s| !s.first_only);
+        if let Some(s) = scan {
+            cursor.reverse = s.descending;
+            cursor.first_only = s.first_only;
+        }
+        if window.as_ref().is_some_and(|w| w.ordered) {
+            if ordered_scan {
+                if let Some(w) = window.as_deref_mut() {
+                    w.applied = true;
+                }
+            } else {
+                window = None;
+            }
+        }
+        let bounded_sort = if cursor.stream_table && !grouped && !ordered_source && !ordered_scan {
             if let Some(capacity) = sort_limit {
                 self.deferred_sort_keys(q, &keys, &projections, &input_fields, outer)?
                     .map(|keys| (capacity, keys))
@@ -1283,8 +1349,10 @@ impl<V: Vfs> Evaluator<'_, V> {
                     if let Some(w) = window.as_deref_mut() {
                         w.take();
                     }
+                    // Without a sorter SQLite never evaluates the ORDER BY keys.
                     let order_values = match early_keys {
                         Some(keys) => keys,
+                        None if ordered_scan => Vec::new(),
                         None => self.order_values(&keys, &values, &scopes, None)?,
                     };
                     if emit_directly && let Some(target) = insert {
@@ -1313,7 +1381,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             Ok::<(), mica_types::Error>(())
         })();
         if let Err(e) = evaluation {
-            if self.partial_results && self.depth == 1 && keys.is_empty() {
+            if self.partial_results && self.depth == 1 && (keys.is_empty() || ordered_scan) {
                 return Ok(Relation {
                     fields,
                     rows: output.into_iter().map(|o| o.values).collect(),
@@ -1330,7 +1398,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                 .map(|r| r.output)
                 .collect();
         }
-        sort_outputs(&mut output, &keys);
+        if !ordered_scan {
+            sort_outputs(&mut output, &keys);
+        }
         if let Some(target) = insert {
             for row in output {
                 if let Some(w) = sort_window.as_deref_mut() {
@@ -1351,6 +1421,120 @@ impl<V: Vfs> Evaluator<'_, V> {
             rows: output.into_iter().map(|o| o.values).collect(),
             failure: None,
             compound: None,
+        })
+    }
+    /// The scan order of a one-table query when SQLite's only plan for it is a full scan in rowid
+    /// order and Mica tests its WHERE in the same per-row order (the fix33 conditions):
+    /// - a rowid table without any index: every other access path needs an index or a rowid term
+    ///   (sqlite3.c:164492-164514, 165232-165331);
+    /// - no WHERE name for the rowid: no rowid seek, IN loop (160888-160902, 111502-111517) or
+    ///   multi-index OR;
+    /// - no subquery in WHERE, result columns or ORDER BY keys: no correlated term moves last
+    ///   (158575-158651), and no aggregate inside one belongs to this query (107383-107399);
+    /// - no cacheable term ahead of its WHERE position (`JoinLoop::reordered`);
+    /// - nothing SQLite evaluates beyond such a scan: WHERE constant propagation
+    ///   (`propagates_constant`), an automatic index below the top level
+    ///   (`equality_anywhere`), COLLATE in a branch (`collate_in_branch`,
+    ///   `collated_condition`), a constant concatenation computed before the scan
+    ///   (`constant_concat`), or a name SQLite resolves to a constant where Mica binds it
+    ///   (`resolved_otherwise`).
+    ///
+    /// Then an ORDER BY whose keys pass `rowid_order` needs no sorter, and min()/max() of the
+    /// rowid (`rowid_minmax`) is decided by the first row.
+    fn rowid_scan(
+        &self,
+        q: &SelectQuery,
+        plan: &JoinPlan,
+        projections: &[Projection],
+        fields: &[Field],
+        shape: RowidShape<'_>,
+        outer: &[Scope<'_>],
+    ) -> Result<Option<RowidScan>> {
+        let ([item], [l]) = (q.from.as_slice(), plan.loops.as_slice()) else {
+            return Ok(None);
+        };
+        let TableSource::Table(name) = &item.source else {
+            return Ok(None);
+        };
+        if matches!(item.indexed, Some(Indexed::By(_))) || l.reordered {
+            return Ok(None);
+        }
+        let Some(table) = self.lookup_table(name)? else {
+            return Ok(None);
+        };
+        if !self
+            .state
+            .schema(table.schema)
+            .indexes(&table.name)
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let scopes = scopes_with(fields, &[], outer);
+        let keys = match shape {
+            RowidShape::Order(keys) => keys
+                .iter()
+                .map(|k| match &k.expr {
+                    OrderExpr::Expr(e) => Ok(e.clone()),
+                    OrderExpr::Output(i) => {
+                        projection_expr(projections.get(*i).ok_or_else(crate::corrupt)?, fields)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?,
+            RowidShape::MinMax(_) => Vec::new(),
+        };
+        // The plan holds the WHERE terms: no HAVING or ON term reaches a qualifying query.
+        let terms: Vec<&Expr> = (plan.constants.iter())
+            .chain(&l.local)
+            .chain(&l.filters)
+            .chain(&l.on)
+            .collect();
+        let outputs: Vec<&Expr> = projections
+            .iter()
+            .filter_map(|p| match p {
+                Projection::Expr(e) => Some(e),
+                Projection::Column(_) => None,
+            })
+            .collect();
+        let evaluated = || terms.iter().chain(&outputs).copied();
+        if evaluated().chain(&keys).any(contains_subquery) {
+            return Ok(None);
+        }
+        for e in &terms {
+            if names_rowid(e, &table, &scopes)? {
+                return Ok(None);
+            }
+        }
+        // Rewrites and phases in which SQLite evaluates more than a scan that stops early.
+        if propagates_constant(&terms, &scopes)?
+            || (self.depth > 1
+                && !matches!(item.indexed, Some(Indexed::NotIndexed))
+                && terms.iter().any(|t| equality_anywhere(t)))
+            || terms.iter().any(|t| collate_in_branch(t, true))
+        {
+            return Ok(None);
+        }
+        for e in evaluated() {
+            if collated_condition(e) || constant_concat(e, &scopes)? {
+                return Ok(None);
+            }
+        }
+        for e in evaluated().chain(&keys) {
+            if resolved_otherwise(e, &table, &scopes)? {
+                return Ok(None);
+            }
+        }
+        Ok(match shape {
+            RowidShape::Order(order) => rowid_order(&table, &keys, &scopes)?.then(|| RowidScan {
+                descending: order.first().is_some_and(|k| k.descending),
+                first_only: false,
+            }),
+            RowidShape::MinMax(aggregates) => {
+                rowid_minmax(&table, aggregates, &scopes)?.map(|descending| RowidScan {
+                    descending,
+                    first_only: true,
+                })
+            }
         })
     }
     fn deferred_sort_keys(
@@ -2041,6 +2225,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 filters: Vec::new(),
                 probes: Vec::new(),
                 cache: None,
+                reordered: false,
             });
             for (l, r) in pairs {
                 let expr = Expr {
@@ -2694,6 +2879,9 @@ struct JoinLoop {
     filters: Vec<Expr>,
     probes: Vec<Expr>,
     cache: Option<Rc<Vec<Vec<Value>>>>,
+    /// A cacheable WHERE term follows another one, so the per-row test (`local` first) does not
+    /// follow the WHERE order SQLite uses (sqlite3.c:158575-158651).
+    reordered: bool,
 }
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];
@@ -2922,6 +3110,7 @@ impl JoinPlan {
                 && !matches!(self.loops[i].item.source, TableSource::Group(_))
                 && cacheable_predicate(&expr)
             {
+                self.loops[i].reordered |= !self.loops[i].filters.is_empty();
                 self.loops[i].local.push(expr);
             } else {
                 self.loops[i].filters.push(expr);
@@ -2986,6 +3175,10 @@ struct JoinCursor {
     started: bool,
     done: bool,
     stream_table: bool,
+    /// Stream the table from its largest rowid down (`RowidScan`).
+    reverse: bool,
+    /// End after the first row (`RowidScan` for min()/max()).
+    first_only: bool,
 }
 impl JoinCursor {
     fn new(plan: JoinPlan) -> Self {
@@ -2999,6 +3192,8 @@ impl JoinCursor {
             started: false,
             done: false,
             stream_table: false,
+            reverse: false,
+            first_only: false,
         }
     }
     fn next<V: Vfs>(
@@ -3026,7 +3221,7 @@ impl JoinCursor {
         // emits one joined row, then resumes its innermost cursor on the next pull.
         loop {
             if self.level == self.plan.order.len() {
-                if self.level == 0 {
+                if self.level == 0 || self.first_only {
                     self.done = true;
                 } else {
                     self.level -= 1;
@@ -3065,9 +3260,18 @@ impl JoinCursor {
                             eval.state.database(table.schema),
                             table.root,
                         )?;
+                        let records = if self.reverse {
+                            records.reversed()
+                        } else {
+                            records
+                        };
                         self.frames[self.level].source =
                             Some(SourceRows::Table(Box::new(TableScan { table, records })));
                         continue;
+                    }
+                    // select_core chooses a RowidScan only for a table that streams here.
+                    if self.reverse || self.first_only {
+                        return Err(crate::corrupt());
                     }
                     let rows = if let Some(rows) = &l.cache
                         && (local || candidates.is_none())
@@ -3279,6 +3483,357 @@ fn flatten_inner_groups(items: &[FromItem], out: &mut Vec<FromItem>) {
     }
 }
 
+/// Whether `expr` holds a subquery: scalar, EXISTS, IN (SELECT ...) or IN table.
+fn contains_subquery(expr: &Expr) -> bool {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if matches!(
+            &e.kind,
+            ExprKind::Exists(_)
+                | ExprKind::Subquery(_)
+                | ExprKind::In {
+                    set: InSet::Select(_) | InSet::Table(_),
+                    ..
+                }
+        ) {
+            return true;
+        }
+        pending.extend(bind::children(e));
+    }
+    false
+}
+/// The column of this query's table that `expr` names, if it is a name bound in the innermost scope.
+fn local_column(expr: &Expr, scopes: &[Scope<'_>]) -> Result<Option<usize>> {
+    let ExprKind::Identifier(names) = &expr.kind else {
+        return Ok(None);
+    };
+    Ok(match bind::resolve(names, scopes)? {
+        Some((0, column)) => Some(column),
+        _ => None,
+    })
+}
+fn is_rowid(table: &Table, column: usize) -> bool {
+    column == table.columns.len() || table.rowid_alias == Some(column)
+}
+/// Whether some name in `expr` binds to the table's rowid (or its INTEGER PRIMARY KEY alias).
+fn names_rowid(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if local_column(e, scopes)?.is_some_and(|c| is_rowid(table, c)) {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
+/// Whether `expr` names a column of this query's table.
+fn references_table(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if local_column(e, scopes)?.is_some() {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
+/// A literal, parameter or TRUE/FALSE, possibly under unary operators, parentheses or COLLATE:
+/// a constant for exprNodeIsConstant (sqlite3.c:110714-110780).
+fn plain_constant(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(_) | ExprKind::Parameter(_) | ExprKind::BooleanName { .. } => true,
+        ExprKind::Unary { expr, .. }
+        | ExprKind::Parenthesized(expr)
+        | ExprKind::Collate { expr, .. } => plain_constant(expr),
+        _ => false,
+    }
+}
+/// Whether a scan in rowid order satisfies ORDER BY `keys` (bound to this query): the first key
+/// names the rowid, and since the rowid is unique every later key that references the table or
+/// is constant is satisfied too (wherePathSatisfiesOrderBy, sqlite3.c:165686-165768).
+fn rowid_order(table: &Table, keys: &[Expr], scopes: &[Scope<'_>]) -> Result<bool> {
+    let Some((first, rest)) = keys.split_first() else {
+        return Ok(false);
+    };
+    if !local_column(strip_collate(first), scopes)?.is_some_and(|c| is_rowid(table, c)) {
+        return Ok(false);
+    }
+    for key in rest {
+        if !plain_constant(key) && !references_table(key, scopes)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// `Some(descending)` when every aggregate is the same min() or max() of the bare rowid: SQLite's
+/// min/max optimization then stops after the first row of a rowid-order scan (minMaxQuery,
+/// sqlite3.c:147100-147137, 149804-149808; sqlite3WhereMinMaxOptEarlyOut, 160888-160902).
+fn rowid_minmax(table: &Table, aggregates: &[&Expr], scopes: &[Scope<'_>]) -> Result<Option<bool>> {
+    let mut max = None;
+    for e in aggregates {
+        let ExprKind::Function(f) = &e.kind else {
+            return Ok(None);
+        };
+        let is_max = if same(&f.name.value, "max") {
+            true
+        } else if same(&f.name.value, "min") {
+            false
+        } else {
+            return Ok(None);
+        };
+        let [arg] = f.args.as_slice() else {
+            return Ok(None);
+        };
+        if f.distinct
+            || f.filter.is_some()
+            || !f.order_by.is_empty()
+            || max.is_some_and(|m| m != is_max)
+            || !local_column(strip_parentheses(arg), scopes)?.is_some_and(|c| is_rowid(table, c))
+        {
+            return Ok(None);
+        }
+        max = Some(is_max);
+    }
+    Ok(max)
+}
+/// Whether some name in `expr` binds to a column (of this query or an outer one). An unbound
+/// double-quoted name is a string (lookupName, sqlite3.c:106822-106845) and an unbound TRUE/FALSE
+/// a truth value (106847), so neither counts.
+fn names_column(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if let ExprKind::Identifier(names) = &e.kind
+            && bind::resolve(names, scopes)?.is_some()
+        {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
+/// The (scope, column) a name binds to, after parentheses.
+fn bound_column(expr: &Expr, scopes: &[Scope<'_>]) -> Result<Option<(usize, usize)>> {
+    match &strip_parentheses(expr).kind {
+        ExprKind::Identifier(names) => bind::resolve(names, scopes),
+        _ => Ok(None),
+    }
+}
+/// WHERE constant propagation (propagateConstants, sqlite3.c:149311-149314, 146552-146652): with
+/// two or more terms, a term `col = X`, `X = col` or `col IN (X)` (the parser's `col = +X`,
+/// 175461-175466) with a constant X replaces `col` everywhere else in the WHERE. An IN list
+/// naming `col` then becomes constant and eager, and a function of `col` is evaluated with X
+/// before the row is rejected, so such a WHERE keeps the full evaluation. Any X without a name
+/// bound to a column is taken as constant (SQLite also checks affinity and collation).
+fn propagates_constant(terms: &[&Expr], scopes: &[Scope<'_>]) -> Result<bool> {
+    if terms.len() < 2 {
+        return Ok(false);
+    }
+    let mut fixed = Vec::new();
+    for term in terms {
+        match &strip_parentheses(term).kind {
+            ExprKind::Binary {
+                op: BinaryOp::Eq,
+                left,
+                right,
+            } => {
+                for (column, value) in [(left, right), (right, left)] {
+                    if !names_column(value, scopes)?
+                        && let Some(c) = bound_column(column, scopes)?
+                    {
+                        fixed.push(c);
+                    }
+                }
+            }
+            ExprKind::In {
+                expr,
+                set: InSet::List(list),
+                negated: false,
+            } => {
+                if let [value] = list.as_slice()
+                    && !names_column(value, scopes)?
+                    && let Some(c) = bound_column(expr, scopes)?
+                {
+                    fixed.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    for column in fixed {
+        let mut uses = 0;
+        for term in terms {
+            let mut pending = vec![*term];
+            while let Some(e) = pending.pop() {
+                if let ExprKind::Identifier(names) = &e.kind
+                    && bind::resolve(names, scopes)? == Some(column)
+                {
+                    uses += 1;
+                }
+                pending.extend(bind::children(e));
+            }
+        }
+        if uses > 1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Below the top level SQLite may build an automatic index (sqlite3.c:165974, 166003-166007) on
+/// a WHERE term `col = X` or `col IS X` (termCanDriveIndex, 161567-161588), and filling it
+/// evaluates the WHERE on every row (161700-161709, 161835-161849). Such terms come from `=` and
+/// `IS` anywhere in the AND/OR structure (whereCombineDisjuncts derives `x=y` from `x=y OR x=y`,
+/// 159388-159444) and from a one-element IN list (`col = +X`, 175461-175466), so any of them
+/// anywhere counts. `x IS NULL` is TK_ISNULL instead (binaryToUnaryIfNull).
+fn equality_anywhere(expr: &Expr) -> bool {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        match &e.kind {
+            ExprKind::Binary {
+                op: BinaryOp::Eq, ..
+            } => return true,
+            ExprKind::Binary {
+                op: BinaryOp::Is,
+                right,
+                ..
+            } if !is_null_literal(right) => return true,
+            ExprKind::In {
+                set: InSet::List(list),
+                ..
+            } if list.len() == 1 => return true,
+            _ => {}
+        }
+        pending.extend(bind::children(e));
+    }
+    false
+}
+fn is_null_literal(e: &Expr) -> bool {
+    matches!(strip_parentheses(e).kind, ExprKind::Literal(Literal::Null))
+}
+/// Whether SQLite resolves a name in `expr` to a constant that Mica keeps bound:
+/// - a column of an outer query: the constant propagation of an ancestor's WHERE also rewrites
+///   its subqueries (propagateConstants, sqlite3.c:146733-146742; sqlite3SelectWalkNoop,
+///   106127-106129);
+/// - TRUE/FALSE bound to a column, whose uses `propagates_constant` does not count and which the
+///   parser turns into a truth value inside a one-element IN list (110738-110743, 175461-175466);
+/// - a null test of an operand that can never be NULL, which name resolution replaces by 0 or 1
+///   (107087-107123; sqlite3ExprCanBeNull, 111065-111087): after parentheses and unary +/-, the
+///   table's rowid or a NOT NULL column.
+fn resolved_otherwise(expr: &Expr, table: &Table, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        let operand = match &e.kind {
+            ExprKind::Identifier(names) => {
+                if bind::resolve(names, scopes)?.is_some_and(|(depth, _)| depth > 0) {
+                    return Ok(true);
+                }
+                None
+            }
+            ExprKind::BooleanName { name, .. } => {
+                if bind::resolve(std::slice::from_ref(name), scopes)?.is_some() {
+                    return Ok(true);
+                }
+                None
+            }
+            ExprKind::IsNull { expr, .. } => Some(&**expr),
+            ExprKind::Binary {
+                op: BinaryOp::Is | BinaryOp::IsNot,
+                left,
+                right,
+            } if is_null_literal(right) => Some(&**left),
+            _ => None,
+        };
+        if let Some(mut operand) = operand {
+            while let ExprKind::Parenthesized(inner)
+            | ExprKind::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus,
+                expr: inner,
+            } = &operand.kind
+            {
+                operand = inner;
+            }
+            if local_column(operand, scopes)?.is_some_and(|c| {
+                is_rowid(table, c) || table.columns.get(c).is_some_and(|c| c.not_null.is_some())
+            }) {
+                return Ok(true);
+            }
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
+/// Whether a branch walk of `expr` (sqlite3ExprIfTrue/IfFalse: AND, OR and NOT) meets a COLLATE
+/// other than at a WHERE term's root (whereClauseInsert strips that one, sqlite3.c:158981).
+/// SQLite evaluates such a node as a value (113988-114000), where AND and OR evaluate both
+/// operands (113018-113043), while predicate_expr looks through COLLATE and short-circuits.
+fn collate_in_branch(expr: &Expr, root: bool) -> bool {
+    let mut pending = vec![(expr, root)];
+    while let Some((e, root)) = pending.pop() {
+        match &e.kind {
+            ExprKind::Parenthesized(inner) => pending.push((&**inner, root)),
+            ExprKind::Collate { .. } if !root => return true,
+            ExprKind::Collate { expr: inner, .. } => pending.push((&**inner, root)),
+            ExprKind::Binary {
+                op: BinaryOp::And,
+                left,
+                right,
+            } => pending.extend([(&**left, root), (&**right, root)]),
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } => pending.extend([(&**left, false), (&**right, false)]),
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                expr: inner,
+            } => pending.push((&**inner, false)),
+            _ => {}
+        }
+    }
+    false
+}
+/// Whether a CASE WHEN or iif() condition in `expr` has a COLLATE in its branch walk: SQLite
+/// tests it with sqlite3ExprIfFalse from its root (sqlite3.c:113493-113504).
+fn collated_condition(expr: &Expr) -> bool {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        let collated = match &e.kind {
+            ExprKind::Case {
+                operand: None,
+                branches,
+                ..
+            } => branches.iter().any(|(c, _)| collate_in_branch(c, false)),
+            ExprKind::Function(f) if same(&f.name.value, "iif") => {
+                f.args.first().is_some_and(|c| collate_in_branch(c, false))
+            }
+            _ => false,
+        };
+        if collated {
+            return true;
+        }
+        pending.extend(bind::children(e));
+    }
+    false
+}
+/// Whether `expr` holds a `||` that names no column. sqlite3ExprCodeRunJustOnce
+/// (sqlite3.c:113570-113615) evaluates such a function-free constant before the scan
+/// (120815-120834), and concatenation can fail there (OP_Concat, 94327-94329).
+fn constant_concat(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        if matches!(
+            e.kind,
+            ExprKind::Binary {
+                op: BinaryOp::Concat,
+                ..
+            }
+        ) && !names_column(e, scopes)?
+        {
+            return Ok(true);
+        }
+        pending.extend(bind::children(e));
+    }
+    Ok(false)
+}
 // Only total, side-effect-free predicates can be cached across outer iterations.
 // In particular functions/subqueries and potentially failing scalar arithmetic
 // remain lazy, preserving LIMIT and the rows preceding a runtime error.
