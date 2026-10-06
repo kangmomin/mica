@@ -169,7 +169,10 @@ impl Parser<'_> {
     fn column_def(&mut self) -> Result<ColumnDef> {
         let name = self.name()?;
         let start = name.span.start;
-        let type_name = self.type_name()?;
+        let (type_name, standard_type) = match self.declared_type()? {
+            Some((type_name, standard)) => (Some(type_name), standard),
+            None => (None, false),
+        };
         let mut constraints = Vec::new();
         loop {
             let begin = self.token(0)?.span.start;
@@ -258,6 +261,7 @@ impl Parser<'_> {
         Ok(ColumnDef {
             name,
             type_name,
+            standard_type,
             constraints,
             span: Span {
                 start,

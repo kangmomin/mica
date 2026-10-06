@@ -1422,9 +1422,13 @@ fn table_definition_impl(
             for (n, i) in positions.iter().enumerate() {
                 table.columns[*i].primary = n + 1;
             }
-            // sqlite3.c:122455: exact INTEGER and non-DESC column PK aliases rowid.
+            // sqlite3.c:122438-122441: a standard INTEGER (eCType) and non-DESC column PK aliases
+            // the rowid.
             if rowid_table
                 && positions.len() == 1
+                && columns
+                    .get(positions[0])
+                    .is_some_and(|def| def.standard_type)
                 && same(&table.columns[positions[0]].declared, "INTEGER")
                 && !desc_column
             {

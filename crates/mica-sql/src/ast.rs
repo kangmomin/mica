@@ -162,6 +162,10 @@ pub enum TableBody {
 pub struct ColumnDef {
     pub name: Name,
     pub type_name: Option<TypeName>,
+    /// The whole type is one of SQLite's standard type names once a quoted token is dequoted
+    /// (Column.eCType, sqlite3.c:122097-122105); `"INTEGER" INT` keeps the name INTEGER but is
+    /// not standard. Only a standard INTEGER column can alias the rowid.
+    pub standard_type: bool,
     pub constraints: Vec<ColumnConstraint>,
     pub span: Span,
 }

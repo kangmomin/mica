@@ -1,0 +1,58 @@
+-- rowid-alias-type-names: differential regression against SQLite 3.45.1.
+-- A PRIMARY KEY column aliases the rowid only when its whole type is the standard name INTEGER once a
+-- single quoted token is dequoted (Column.eCType, sqlite3AddColumn/sqlite3AddPrimaryKey). Composite types
+-- that SQLite still displays as INTEGER, such as "INTEGER" INT, are ordinary columns with a PRIMARY KEY index.
+CREATE TABLE a1(id "INTEGER" INT PRIMARY KEY, c);
+CREATE TABLE a2(id "INTEGER" "INTEGER" PRIMARY KEY, c);
+CREATE TABLE a3(id 'INTEGER' INTEGER PRIMARY KEY, c);
+CREATE TABLE a4(id "INTEGER"(5) PRIMARY KEY, c);
+CREATE TABLE a5(id [INTEGER] [INT], c, PRIMARY KEY(id));
+CREATE TABLE a6(id "integer" int PRIMARY KEY, c);
+CREATE TABLE b1(id "INTEGER" PRIMARY KEY, c);
+CREATE TABLE b2(id [integer] PRIMARY KEY, c);
+CREATE TABLE b3(id "INTEGER" GENERATED ALWAYS PRIMARY KEY, c);
+CREATE TABLE b4(id 'INTEGER', c, PRIMARY KEY(id DESC));
+CREATE TABLE z1(id "INTEGER" INT PRIMARY KEY AUTOINCREMENT, c);
+CREATE TABLE z2(id "INTEGER" PRIMARY KEY AUTOINCREMENT, c);
+SELECT type, name, tbl_name FROM sqlite_schema ORDER BY name;
+PRAGMA table_info(a1);
+PRAGMA index_list(a1);
+PRAGMA index_info(sqlite_autoindex_a1_1);
+INSERT INTO a1 VALUES (NULL, 12), (2, -9223372036854775808), (NULL, 13);
+INSERT INTO a2 VALUES (NULL, 1), ('x', 2), (2.5, 3);
+INSERT INTO a3 VALUES (NULL, 1), (7, 2);
+INSERT INTO a4 VALUES (NULL, 1), (NULL, 2);
+INSERT INTO a5 VALUES ('7', 1), (NULL, 2);
+INSERT INTO a6 VALUES (NULL, 1);
+INSERT INTO b1 VALUES (NULL, 1), (5, 2), (NULL, 3);
+INSERT INTO b2 VALUES ('9', 1);
+INSERT INTO b3 VALUES (NULL, 1);
+INSERT INTO b4 VALUES (NULL, 1), (3, 2);
+INSERT INTO z2 VALUES (NULL, 1);
+SELECT rowid, typeof(id), id, c FROM a1 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM a2 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM a3 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM a4 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM a5 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM a6 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM b1 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM b2 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM b3 ORDER BY rowid;
+SELECT rowid, typeof(id), id, c FROM b4 ORDER BY rowid;
+SELECT rowid, id, c FROM z2;
+INSERT INTO a1 VALUES (2, 99);
+INSERT INTO a3 VALUES (7, 99);
+INSERT INTO b1 VALUES (5, 99);
+INSERT INTO a1 VALUES ('abc', 1);
+INSERT INTO b1 VALUES ('abc', 1);
+UPDATE a1 SET id = 40 WHERE c = 12;
+UPDATE a1 SET id = 2 WHERE c = 13;
+SELECT rowid, id, c FROM a1 WHERE id = 40;
+SELECT rowid, id, c FROM a1 WHERE id IS NULL;
+SELECT id FROM a1 ORDER BY id;
+DELETE FROM a1 WHERE id = 2;
+SELECT rowid, id, c FROM a1 ORDER BY rowid;
+SELECT min(id) FROM a1 WHERE abs(c) > 0;
+SELECT min(id) FROM b1 WHERE abs(c) > 0;
+SELECT count(*) FROM a1 WHERE id > 0;
+PRAGMA integrity_check;

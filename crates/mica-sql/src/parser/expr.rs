@@ -459,6 +459,11 @@ impl Parser<'_> {
         Ok(list)
     }
     pub(super) fn type_name(&mut self) -> Result<Option<TypeName>> {
+        Ok(self.declared_type()?.map(|(type_name, _)| type_name))
+    }
+    /// The type name and whether it is one of SQLite's standard type names (see
+    /// `ColumnDef::standard_type`).
+    pub(super) fn declared_type(&mut self) -> Result<Option<(TypeName, bool)>> {
         let first = self.peek()?;
         let start = first.span.start;
         let mut words = 0;
@@ -530,20 +535,23 @@ impl Parser<'_> {
         // Built-in column type names are stored in canonical uppercase; custom
         // types keep their original spaces/comments. Dequote only once: e.g.
         // "double" INT is REAL affinity, not INTEGER (sqlite3.c:122105,122155).
-        if (!quoted || raw.len() == first.text.len())
+        let standard = (!quoted || raw.len() == first.text.len())
             && ["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"]
                 .iter()
-                .any(|s| name.eq_ignore_ascii_case(s))
-        {
+                .any(|s| name.eq_ignore_ascii_case(s));
+        if standard {
             name.make_ascii_uppercase();
         }
-        Ok(Some(TypeName {
-            name,
-            span: Span {
-                start,
-                end: self.last_end,
+        Ok(Some((
+            TypeName {
+                name,
+                span: Span {
+                    start,
+                    end: self.last_end,
+                },
             },
-        }))
+            standard,
+        )))
     }
     fn signed_type_number(&mut self) -> Result<()> {
         if !self.eat("+")? {
