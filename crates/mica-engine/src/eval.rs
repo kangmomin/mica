@@ -18,6 +18,10 @@ pub(crate) struct Evaluator<'a, V: Vfs> {
     pub ignore_trigger: bool,
     pub change_count: i64,
     pub read_only: bool,
+    /// Positive while a FROM-clause subquery or a view runs (`source_query`): every query
+    /// executed inside it, scalar, IN and EXISTS subqueries included, keeps the plan from before
+    /// ordered scans.
+    pub source_depth: usize,
     pub subqueries: Vec<crate::query::CachedSubquery>,
     pub descriptions: Vec<crate::query::QueryDescription>,
     pub read_tables: Vec<(crate::catalog::Schema, u32)>,

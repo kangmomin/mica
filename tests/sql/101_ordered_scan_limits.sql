@@ -293,3 +293,33 @@ CREATE INDEX tv_k ON tv(k,k,k,k,k,k,k,k,k,k,k,k,k,k,k);
 INSERT INTO tv VALUES(1,-9223372036854775808),(1,2);
 SELECT abs(a) FROM tv ORDER BY k DESC LIMIT 1;
 SELECT abs(a) FROM tv INDEXED BY tv_k ORDER BY k DESC LIMIT 1;
+-- An index led by the INTEGER PRIMARY KEY column also delivers rowid order; SQLite weighs it
+-- against the table scan by cost, so without NOT INDEXED the plan stays as before ordered scans.
+CREATE TABLE tip(id INTEGER PRIMARY KEY, a, b);
+CREATE INDEX tip_id ON tip(id DESC);
+INSERT INTO tip(id, a) VALUES(1,1),(2,2),(3,3);
+SELECT id FROM tip ORDER BY id DESC LIMIT 1;
+SELECT id FROM tip ORDER BY rowid DESC LIMIT 2;
+SELECT id, a FROM tip ORDER BY id LIMIT 2 OFFSET 1;
+SELECT id FROM tip NOT INDEXED ORDER BY id DESC LIMIT 1;
+SELECT id FROM tip INDEXED BY tip_id ORDER BY id LIMIT 2;
+CREATE TABLE tiq(id INTEGER PRIMARY KEY, a);
+CREATE INDEX tiq_p ON tiq(id) WHERE a > 0;
+INSERT INTO tiq VALUES(1,-9223372036854775808),(2,2);
+SELECT abs(a) FROM tiq ORDER BY id DESC LIMIT 1;
+-- Everything a FROM-clause subquery or view runs keeps the plan from before ordered scans,
+-- subqueries in its ORDER BY and result columns included (SQLite may never evaluate them).
+CREATE TABLE fx(id INTEGER PRIMARY KEY, k);
+INSERT INTO fx VALUES(1,0),(2,0),(3,1);
+CREATE TABLE fd2(v);
+INSERT INTO fd2 VALUES(1),(1.0);
+SELECT id FROM (SELECT id, k FROM fx ORDER BY typeof((SELECT DISTINCT CASE WHEN fx.id=1 THEN v ELSE 2 END FROM fd2 ORDER BY rowid DESC LIMIT 1))) ORDER BY k;
+CREATE VIEW fxv AS SELECT id, k FROM fx ORDER BY typeof((SELECT DISTINCT CASE WHEN fx.id=1 THEN v ELSE 2 END FROM fd2 ORDER BY rowid DESC LIMIT 1));
+SELECT id FROM fxv ORDER BY k;
+SELECT id FROM (SELECT * FROM (SELECT id, k FROM fx ORDER BY typeof((SELECT DISTINCT CASE WHEN fx.id=1 THEN v ELSE 2 END FROM fd2 ORDER BY rowid DESC LIMIT 1)))) ORDER BY k;
+SELECT typeof((SELECT DISTINCT v FROM fd2 ORDER BY rowid DESC LIMIT 1));
+SELECT id, typeof((SELECT DISTINCT CASE WHEN fx.id=1 THEN v ELSE 2 END FROM fd2 ORDER BY rowid DESC LIMIT 1)) FROM fx ORDER BY id;
+CREATE TABLE fy(id INTEGER PRIMARY KEY, a);
+INSERT INTO fy VALUES(1,1),(2,-9223372036854775808);
+SELECT wanted FROM (SELECT (SELECT CASE WHEN id=1 THEN (SELECT 0 LIMIT NULL) ELSE abs(a) END FROM fy ORDER BY id DESC LIMIT 1) AS unused, (SELECT 0 LIMIT NULL) AS wanted);
+SELECT (SELECT CASE WHEN id=1 THEN 7 ELSE abs(a) END FROM fy ORDER BY id LIMIT 1);
