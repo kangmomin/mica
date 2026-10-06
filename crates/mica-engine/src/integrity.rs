@@ -348,13 +348,18 @@ impl<V: Vfs> Evaluator<'_, V> {
                     };
                 }
                 for (column, expr) in &shape.virtuals {
-                    let value = self.expr(
-                        expr,
-                        &[Scope {
-                            fields: &fields,
-                            values: &row,
-                        }],
-                        None,
+                    let value = self.with_date_time_context(
+                        mica_types::datetime::DateTimeContext::GeneratedColumn,
+                        |eval| {
+                            eval.expr(
+                                expr,
+                                &[Scope {
+                                    fields: &fields,
+                                    values: &row,
+                                }],
+                                None,
+                            )
+                        },
                     )?;
                     row[*column] = apply_affinity(&value, table.columns[*column].affinity);
                     types[*column] = value_type(&row[*column]);
@@ -420,13 +425,18 @@ impl<V: Vfs> Evaluator<'_, V> {
                 // CHECK is outside the !isQuick guard in SQLite 3.45.1
                 // (139699-139721). NULL passes; multiple failures produce one row.
                 for (expr, _) in table.checks.iter().rev() {
-                    if ops::truth(&self.predicate_expr(
-                        expr,
-                        &[Scope {
-                            fields: &fields,
-                            values: &row,
-                        }],
-                        None,
+                    if ops::truth(&self.with_date_time_context(
+                        mica_types::datetime::DateTimeContext::Check,
+                        |eval| {
+                            eval.predicate_expr(
+                                expr,
+                                &[Scope {
+                                    fields: &fields,
+                                    values: &row,
+                                }],
+                                None,
+                            )
+                        },
                     )?) == Some(false)
                     {
                         report.emit(format!("CHECK constraint failed in {}", table.name));

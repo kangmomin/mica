@@ -10,6 +10,7 @@ use crate::{
 use mica_sql::ast::*;
 use mica_storage::{btree::Btree, vfs::Vfs};
 use mica_types::{Result, ResultCode, Value};
+use std::cell::Cell;
 
 impl<V: Vfs> ConnectionState<V> {
     pub(crate) fn describe(
@@ -29,7 +30,12 @@ impl<V: Vfs> ConnectionState<V> {
                 self.schema_loaded = true;
             }
         }
+        let current_time = Cell::new(0);
+        let time_vfs = self.pager.borrow().vfs();
         let mut eval = Evaluator {
+            time_vfs,
+            current_time: &current_time,
+            date_time_context: Default::default(),
             state: self,
             sql: sql.into(),
             params,
@@ -64,6 +70,7 @@ impl<V: Vfs> ConnectionState<V> {
         sql: &str,
         params: &Parameters,
         bindings: &[Value],
+        current_time: &Cell<i64>,
     ) -> Result<(Relation, bool)> {
         let (fields, reads) = self.describe(stmt, sql, params, bindings)?;
         match stmt.kind {
@@ -114,7 +121,11 @@ impl<V: Vfs> ConnectionState<V> {
         );
         self.statement_savepoints.fill(None);
         self.failure_conflict = Conflict::Abort;
+        let time_vfs = self.pager.borrow().vfs();
         let mut eval = Evaluator {
+            time_vfs,
+            current_time,
+            date_time_context: Default::default(),
             state: self,
             sql: sql.into(),
             params,

@@ -1,9 +1,14 @@
 //! Per-execution evaluator shared by binding, expressions, relational and write operations.
 use crate::{ConnectionState, bind::Parameters};
 use mica_storage::vfs::Vfs;
+use mica_types::datetime::{DateTimeContext, LocalTime};
 use mica_types::{Collation, Value, functions::FunctionContext};
+use std::{cell::Cell, rc::Rc};
 
 pub(crate) struct Evaluator<'a, V: Vfs> {
+    pub time_vfs: Rc<V>,
+    pub current_time: &'a Cell<i64>,
+    pub date_time_context: DateTimeContext,
     pub state: &'a mut ConnectionState<V>,
     pub sql: String,
     pub params: &'a Parameters,
@@ -24,13 +29,31 @@ pub(crate) struct Evaluator<'a, V: Vfs> {
     pub view_path: Vec<(String, mica_sql::ast::Span)>,
 }
 
-pub(crate) struct FunctionEnv {
+pub(crate) struct FunctionEnv<'a, V: Vfs> {
+    pub time_vfs: &'a V,
+    pub current_time: &'a Cell<i64>,
+    pub date_time_context: DateTimeContext,
     pub changes: i64,
     pub total_changes: i64,
     pub last_insert_rowid: i64,
     pub collation: Collation,
 }
-impl FunctionContext for FunctionEnv {
+impl<V: Vfs> FunctionContext for FunctionEnv<'_, V> {
+    fn current_time(&self) -> mica_types::Result<i64> {
+        // sqlite3StmtCurrentTime, sqlite3.c:90910–90923: cache every successful
+        // nonzero value, including negatives; failed or zero reads are retried.
+        if self.current_time.get() == 0 {
+            self.current_time
+                .set(self.time_vfs.current_time().unwrap_or(0));
+        }
+        Ok(self.current_time.get())
+    }
+    fn local_time(&self, unix_seconds: i64) -> mica_types::Result<LocalTime> {
+        self.time_vfs.local_time(unix_seconds)
+    }
+    fn date_time_context(&self) -> DateTimeContext {
+        self.date_time_context
+    }
     fn changes(&self) -> i64 {
         self.changes
     }
@@ -46,6 +69,30 @@ impl FunctionContext for FunctionEnv {
 }
 
 impl<V: Vfs> Evaluator<'_, V> {
+    pub(crate) fn function_env(&self, collation: Collation) -> FunctionEnv<'_, V> {
+        FunctionEnv {
+            time_vfs: self.time_vfs.as_ref(),
+            current_time: self.current_time,
+            date_time_context: self.date_time_context,
+            changes: self.state.changes,
+            total_changes: self.state.total_changes,
+            last_insert_rowid: self.state.last_insert_rowid,
+            collation,
+        }
+    }
+
+    /// Restore purity restrictions on both success and error, including nested
+    /// expressions; DEFAULT and trigger bodies retain the enclosing normal mode.
+    pub(crate) fn with_date_time_context<T>(
+        &mut self,
+        context: DateTimeContext,
+        evaluate: impl FnOnce(&mut Self) -> mica_types::Result<T>,
+    ) -> mica_types::Result<T> {
+        let previous = std::mem::replace(&mut self.date_time_context, context);
+        let result = evaluate(self);
+        self.date_time_context = previous;
+        result
+    }
     pub(crate) fn check_writable(
         &self,
         schema: crate::catalog::Schema,

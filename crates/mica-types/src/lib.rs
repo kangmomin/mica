@@ -11,6 +11,7 @@ mod bytes;
 pub mod cmp;
 mod collation;
 pub mod convert;
+pub mod datetime;
 mod decimal;
 mod error;
 mod format;

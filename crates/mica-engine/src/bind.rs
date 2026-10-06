@@ -292,19 +292,8 @@ impl<V: Vfs> Evaluator<'_, V> {
                     // a third argument to GLOB, which accepts exactly two.
                     return Err(error("wrong number of arguments to function GLOB()"));
                 }
-                ExprKind::Literal(Literal::CurrentTime(_)) => {
-                    return Err(error(
-                        "CURRENT_TIME, CURRENT_DATE and CURRENT_TIMESTAMP are not supported",
-                    ));
-                }
                 ExprKind::Function(f) => {
                     let info = functions::lookup(&f.name.value, f.args.len())?;
-                    if f.star && !same(&f.name.value, "count") {
-                        return Err(error(format!(
-                            "wrong number of arguments to function {}()",
-                            f.name.value
-                        )));
-                    }
                     if info.evaluation == Evaluation::Aggregate {
                         if !allow_aggregate {
                             return Err(error(format!(

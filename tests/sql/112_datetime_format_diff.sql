@@ -1,0 +1,28 @@
+-- All SQLite 3.45.1 strftime conversions and directional timediff.
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2000-01-01 00:00:00'), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2000-01-01 00:00:00','subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2024-02-29 12:34:56.9995'), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2024-02-29 12:34:56.9995','subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2024-12-31 24:00:00'), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','2024-12-31 24:00:00','subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','-0001-01-01'), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','-0001-01-01','subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','1969-12-31 23:59:59.999'), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%','1969-12-31 23:59:59.999','subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%',0), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%',0,'subsec');
+SELECT strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%',5373484.49999999), strftime('%d|%e|%f|%F|%H|%I|%j|%J|%k|%l|%m|%M|%p|%P|%R|%s|%S|%T|%u|%w|%W|%Y|%%',5373484.49999999,'subsec');
+SELECT strftime('%G','2000-01-01'), strftime('%g','2000-01-01'), strftime('%V','2000-01-01'), strftime('%','2000-01-01'), strftime('%z','2000-01-01'), strftime('','2000-01-01');
+SELECT hex(strftime(X'FF2559','2000-01-01')), hex(strftime(X'2559002578','2000-01-01'));
+SELECT strftime(NULL,abs(-9223372036854775808));
+SELECT strftime(), strftime(NULL,'now');
+SELECT timediff('2024-03-01','2024-01-31'), datetime('2024-01-31',timediff('2024-03-01','2024-01-31'))=datetime('2024-03-01');
+SELECT timediff('2024-01-31','2024-03-01'), datetime('2024-03-01',timediff('2024-01-31','2024-03-01'))=datetime('2024-01-31');
+SELECT timediff('2023-02-15','2023-03-15'), datetime('2023-03-15',timediff('2023-02-15','2023-03-15'))=datetime('2023-02-15');
+SELECT timediff('2023-03-15','2023-02-15'), datetime('2023-02-15',timediff('2023-03-15','2023-02-15'))=datetime('2023-03-15');
+SELECT timediff('2023-03-15','2023-04-15'), datetime('2023-04-15',timediff('2023-03-15','2023-04-15'))=datetime('2023-03-15');
+SELECT timediff('2023-04-15','2023-03-15'), datetime('2023-03-15',timediff('2023-04-15','2023-03-15'))=datetime('2023-04-15');
+SELECT timediff('2000-02-29','2001-03-01'), datetime('2001-03-01',timediff('2000-02-29','2001-03-01'))=datetime('2000-02-29');
+SELECT timediff('2001-03-01','2000-02-29'), datetime('2000-02-29',timediff('2001-03-01','2000-02-29'))=datetime('2001-03-01');
+SELECT timediff('-4713-11-24 12:00:00','9999-12-31 23:59:59.999'), datetime('9999-12-31 23:59:59.999',timediff('-4713-11-24 12:00:00','9999-12-31 23:59:59.999'))=datetime('-4713-11-24 12:00:00');
+SELECT timediff('9999-12-31 23:59:59.999','-4713-11-24 12:00:00'), datetime('-4713-11-24 12:00:00',timediff('9999-12-31 23:59:59.999','-4713-11-24 12:00:00'))=datetime('9999-12-31 23:59:59.999');
+SELECT timediff('2000-01-01 12:34:56.001','2000-01-01 12:34:56.999'), datetime('2000-01-01 12:34:56.999',timediff('2000-01-01 12:34:56.001','2000-01-01 12:34:56.999'))=datetime('2000-01-01 12:34:56.001');
+SELECT timediff('2000-01-01 12:34:56.999','2000-01-01 12:34:56.001'), datetime('2000-01-01 12:34:56.001',timediff('2000-01-01 12:34:56.999','2000-01-01 12:34:56.001'))=datetime('2000-01-01 12:34:56.999');
+SELECT timediff('2024-02-31','2024-03-02'), datetime('2024-03-02',timediff('2024-02-31','2024-03-02'))=datetime('2024-02-31');
+SELECT timediff('2024-03-02','2024-02-31'), datetime('2024-02-31',timediff('2024-03-02','2024-02-31'))=datetime('2024-03-02');
+SELECT timediff(0,2451544.5), timediff(NULL,'now'), timediff('bad','now');
+SELECT timediff(NULL,abs(-9223372036854775808));

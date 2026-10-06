@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use mica_types::{Error, Result, ResultCode};
+use mica_types::{Error, Result, ResultCode, datetime::LocalTime};
 
 /// Options for [`Vfs::open`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +24,16 @@ pub struct OpenOptions {
 pub trait Vfs {
     /// Open file handle type.
     type File: VfsFile;
+
+    /// Julian milliseconds, like SQLite's xCurrentTimeInt64. Hosts may inject a clock.
+    fn current_time(&self) -> Result<i64> {
+        Err(Error::new(ResultCode::Error, "current time unavailable"))
+    }
+
+    /// Local civil fields for Unix seconds, including a possible leap second.
+    fn local_time(&self, _unix_seconds: i64) -> Result<LocalTime> {
+        Err(Error::new(ResultCode::Error, "local time unavailable"))
+    }
 
     /// Opens (or creates, see [`OpenOptions`]) the file at `path`.
     fn open(&self, path: &str, options: OpenOptions) -> Result<Self::File>;
@@ -73,6 +83,8 @@ pub trait VfsFile {
 #[derive(Clone)]
 pub struct MemoryVfs {
     state: Rc<RefCell<MemState>>,
+    clock: Option<Rc<dyn Fn() -> Result<i64>>>,
+    local_time: Option<Rc<dyn Fn(i64) -> Result<LocalTime>>>,
 }
 
 struct MemState {
@@ -99,12 +111,29 @@ impl MemoryVfs {
     /// Empty file system whose files may grow to at most `max_file_size` bytes.
     pub fn with_max_file_size(max_file_size: u64) -> Self {
         MemoryVfs {
+            clock: None,
+            local_time: None,
             state: Rc::new(RefCell::new(MemState {
                 files: BTreeMap::new(),
                 locked: BTreeSet::new(),
                 max_file_size,
             })),
         }
+    }
+
+    /// Supplies a clock without accessing host services. Clones share the callback.
+    pub fn with_clock(mut self, clock: impl Fn() -> Result<i64> + 'static) -> Self {
+        self.clock = Some(Rc::new(clock));
+        self
+    }
+
+    /// Supplies a local-time converter without accessing host services.
+    pub fn with_local_time(
+        mut self,
+        local_time: impl Fn(i64) -> Result<LocalTime> + 'static,
+    ) -> Self {
+        self.local_time = Some(Rc::new(local_time));
+        self
     }
 
     /// Copy of the contents of `path`, if it exists.
@@ -132,6 +161,20 @@ impl MemoryVfs {
 
 impl Vfs for MemoryVfs {
     type File = MemoryFile;
+
+    fn current_time(&self) -> Result<i64> {
+        self.clock
+            .as_ref()
+            .ok_or_else(|| Error::new(ResultCode::Error, "current time unavailable"))?()
+    }
+
+    fn local_time(&self, unix_seconds: i64) -> Result<LocalTime> {
+        self.local_time
+            .as_ref()
+            .ok_or_else(|| Error::new(ResultCode::Error, "local time unavailable"))?(
+            unix_seconds
+        )
+    }
 
     fn open(&self, path: &str, options: OpenOptions) -> Result<MemoryFile> {
         let mut state = self.state.borrow_mut();

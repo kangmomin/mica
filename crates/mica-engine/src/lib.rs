@@ -10,7 +10,7 @@
 
 use mica_sql::ast::{Conflict, QualifiedName, Stmt};
 use mica_storage::paged_btree::PagedBtree;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::{collections::VecDeque, rc::Rc};
 
 mod access;
@@ -115,13 +115,18 @@ fn check_schema(name: &QualifiedName) -> Result<()> {
 impl Connection<MemoryVfs> {
     /// Opens a private in-memory database (`:memory:` semantics).
     pub fn open_in_memory() -> Result<Self> {
-        let db = Connection::open(MemoryVfs::new(), "main.db", OpenOptions::default())?;
-        db.state.borrow_mut().memory = true;
-        Ok(db)
+        Self::open_in_memory_with(MemoryVfs::new())
     }
 }
 
 impl<V: Vfs> Connection<V> {
+    /// Opens a private database with `:memory:` semantics using the supplied VFS.
+    /// The VFS owns both storage and clock services; use an in-memory namespace.
+    pub fn open_in_memory_with(vfs: V) -> Result<Self> {
+        let db = Self::open(vfs, "main.db", OpenOptions::default())?;
+        db.state.borrow_mut().memory = true;
+        Ok(db)
+    }
     /// Opens (or creates) the database at `path` on `vfs`.
     pub fn open(vfs: V, path: &str, options: OpenOptions) -> Result<Self> {
         let pager = Rc::new(RefCell::new(EnginePager::new(vfs, path, options)?));
@@ -320,6 +325,9 @@ impl<V: Vfs> Statement<'_, V> {
     /// is unspecified (SQLite may abort it, depending on its plan; see
     /// `docs/contracts/scenarios/api-safety.sql`).
     pub fn step(&mut self) -> Result<Step> {
+        // sqlite3VdbeExec entry, sqlite3.c:93414. Nested execution borrows this
+        // cache; a subsequent step (including automatic reset) starts at zero.
+        let current_time = Cell::new(0);
         self.current = None;
         if !self.started || self.finished {
             self.end_activity();
@@ -332,6 +340,7 @@ impl<V: Vfs> Statement<'_, V> {
                 &self.sql,
                 &self.params,
                 &self.bindings,
+                &current_time,
             );
             match result {
                 Ok((relation, reads)) => {

@@ -36,15 +36,16 @@ FEATURES = {
     "supported_indexes": "CREATE UNIQUE INDEX normal_expression ON guarded(lower(v)); CREATE INDEX normal_partial ON guarded(id DESC) WHERE id>0; INSERT INTO guarded VALUES(1,'Alpha'),(2,'Beta');",
     "generated_virtual": "CREATE TABLE special(k, v AS (k*2) VIRTUAL); INSERT INTO special(k) VALUES(4);",
     "generated_auto": "CREATE TABLE special(k INTEGER PRIMARY KEY AUTOINCREMENT, v AS (k*2) STORED); INSERT INTO special(k) VALUES(40);",
+    "date_check": "CREATE TABLE special(k, v CHECK(date(v) IS NOT NULL)); INSERT INTO special VALUES(1,'2000-01-01');",
     "date_default": "CREATE TABLE special(k, v DEFAULT CURRENT_TIMESTAMP); INSERT INTO special(k) VALUES(1);",
     "json_check": "CREATE TABLE special(k, v CHECK(json_valid(v))); INSERT INTO special VALUES(1,'{}');",
     "transitive_trigger": "CREATE TABLE locked(v); CREATE TRIGGER unavailable AFTER INSERT ON locked BEGIN SELECT json(new.v); END; CREATE TRIGGER special AFTER UPDATE ON guarded BEGIN INSERT INTO locked VALUES(new.v); END;",
     "returning": "CREATE TABLE special(id INTEGER PRIMARY KEY, v); INSERT INTO special(v) VALUES('returned') RETURNING id;",
 }
 
-SUPPORTED = {"autoincrement", "foreign_keys", "statistics", "supported_indexes", "returning"}
+SUPPORTED = {"autoincrement", "foreign_keys", "statistics", "supported_indexes", "returning", "datetime", "date_default", "date_check"}
 DEPENDENT = {"trigger", "upsert", "expression_index", "partial_index", "transitive_trigger"}
-OPAQUE_TABLE = {"without_rowid", "strict", "generated", "generated_virtual", "generated_auto", "date_default", "json_check", "virtual"}
+OPAQUE_TABLE = {"without_rowid", "strict", "generated", "generated_virtual", "generated_auto", "json_check", "virtual"}
 STORAGE_FORMATS = [("auto_vacuum", "PRAGMA auto_vacuum=FULL;"),
                    ("utf16le", "PRAGMA encoding='UTF-16le';"),
                    ("utf16be", "PRAGMA encoding='UTF-16be';")]
@@ -184,12 +185,25 @@ def matrix(mica, directory):
             out, err, code = run(mica, db, "INSERT INTO guarded VALUES(3,'Gamma'); UPDATE guarded SET v='Changed' WHERE id=1; DELETE FROM guarded WHERE id=2;")
             assert code == 0 and not err, err
             assert oracle(db, "PRAGMA integrity_check;") == ["'ok'"]
+        if feature == "datetime":
+            same(mica, db, "SELECT * FROM special; PRAGMA integrity_check;")
+        if feature == "date_default":
+            same(mica, db, "SELECT k,v FROM special; PRAGMA integrity_check;")
+            out, err, code = run(mica, db, "INSERT INTO special(k) VALUES(2); SELECT k,typeof(v),length(v),v GLOB '????-??-?? ??:??:??' FROM special ORDER BY k;")
+            assert code == 0 and not err and out == ["1,'text',19,1", "2,'text',19,1"], (out,err)
+            same(mica, db, "SELECT k,v FROM special ORDER BY k; PRAGMA integrity_check;")
+        if feature == "date_check":
+            out, err, code = run(mica, db, "INSERT INTO special VALUES(2,'2024-02-29');")
+            assert code == 0 and not err, err
+            same(mica, db, "SELECT * FROM special ORDER BY k; PRAGMA integrity_check;")
+            out, err, code = run(mica, db, "INSERT INTO special VALUES(3,'now');")
+            assert code == 1 and any("non-deterministic use of date() in a CHECK constraint" in e for e in err), (out,err)
         if feature == "returning":
             refused(mica, db, "INSERT INTO special(v) VALUES('x') RETURNING id;", "RETURNING")
         if feature not in {"statistics", "supported_indexes"}:
             # DROP TABLE removes every owned raw schema row, including opaque triggers.
             target = "guarded" if dependent else "special"
-            kind = "TABLE" if dependent or feature in OPAQUE_TABLE | {"autoincrement", "foreign_keys", "returning"} else "VIEW"
+            kind = "TABLE" if dependent or feature in OPAQUE_TABLE | {"autoincrement", "foreign_keys", "returning", "date_default", "date_check"} else "VIEW"
             before_drop = db.read_bytes()
             out, err, code = run(mica, db, f'DROP {kind} "{target}";')
             if feature == "without_rowid":

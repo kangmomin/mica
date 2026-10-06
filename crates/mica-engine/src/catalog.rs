@@ -231,6 +231,7 @@ fn schema_table_definition(
     sql: &str,
     root: u32,
     features: &SchemaFeatures,
+    schema: Schema,
 ) -> Result<(Table, Vec<Index>, Option<String>)> {
     let mut definition = create.clone();
     let mut opaque = None;
@@ -251,6 +252,13 @@ fn schema_table_definition(
     };
     for column in columns.iter_mut() {
         for constraint in &mut column.constraints {
+            // sqlite3ExprIsConstantOrFunction eCode=5, sqlite3.c:110704–110710,
+            // 122306–122308: only pre-existing MAIN defaults replace parameters.
+            if schema != Schema::Temp
+                && let ColumnConstraintKind::Default(expr) = &mut constraint.kind
+            {
+                null_default_parameters(expr)?;
+            }
             if let ColumnConstraintKind::Collate(name) = &mut constraint.kind {
                 coll(name);
             }
@@ -335,6 +343,13 @@ fn schema_table_definition(
     Ok((table, indexes, opaque))
 }
 
+fn null_default_parameters(expr: &mut Expr) -> Result<()> {
+    if matches!(expr.kind, ExprKind::Parameter(_)) {
+        expr.kind = ExprKind::Literal(Literal::Null);
+    }
+    crate::bind::rewrite_children(expr, null_default_parameters)
+}
+
 fn schema_expression(expr: &Expr, table: &Table, context: &str) -> Result<()> {
     // sqlite3ResolveExprNames / sqlite3ResolveNotValid (sqlite3.c:107018,
     // 107253,107439): resolve columns and restricted expressions during init;
@@ -353,6 +368,25 @@ fn schema_expression(expr: &Expr, table: &Table, context: &str) -> Result<()> {
             continue;
         }
         match &expr.kind {
+            ExprKind::Function(f) if context != "CHECK constraints" => {
+                // init.busy suppresses only unknown functions, not known arity
+                // errors. Still visit the arguments of unknown functions.
+                // sqlite3.c:107239–107258,107311–107317.
+                match mica_types::functions::lookup(&f.name.value, f.args.len()) {
+                    Ok(info) if !info.deterministic => {
+                        return Err(error(format!(
+                            "non-deterministic functions prohibited in {context}"
+                        )));
+                    }
+                    Err(e)
+                        if !e.message.starts_with("no such function:")
+                            && context != "generated columns" =>
+                    {
+                        return Err(e);
+                    }
+                    _ => {}
+                }
+            }
             ExprKind::Identifier(names)
                 if crate::bind::resolve(names, &scopes)?.is_none()
                     && !(names.len() == 1 && names[0].quote == QuoteStyle::Double) =>
@@ -850,7 +884,7 @@ impl Catalog {
                         return Err(fail(""));
                     }
                     let (mut table, mut indexes, missing_collation) =
-                        schema_table_definition(c, sql, entry.root, &features)
+                        schema_table_definition(c, sql, entry.root, &features, schema)
                             .map_err(|err| fail(&err.message))?;
                     table.schema = schema;
                     entry.unsupported = entry.unsupported.or(missing_collation);
@@ -1210,11 +1244,6 @@ fn supported_definition(stmt: &Stmt) -> Result<Vec<String>> {
                     } => {
                         return Err(error("MATCH and REGEXP are not supported"));
                     }
-                    ExprKind::Literal(Literal::CurrentTime(_)) => {
-                        return Err(error(
-                            "CURRENT_TIME, CURRENT_DATE and CURRENT_TIMESTAMP are not supported",
-                        ));
-                    }
                     ExprKind::Binary {
                         op: BinaryOp::JsonExtract | BinaryOp::JsonExtractText,
                         ..
@@ -1562,4 +1591,27 @@ pub(crate) fn hash_insert(order: &mut Vec<String>, name: String, buckets: usize)
             .unwrap_or(0)
     };
     order.insert(position, name);
+}
+
+#[cfg(test)]
+mod datetime_tests {
+    use super::*;
+
+    #[test]
+    fn stored_default_parameters_are_null_only_in_main() {
+        // O2 writable_schema control is in tests/fixtures/datetime.py.
+        let sql = "CREATE TABLE t(x DEFAULT (date(?)))";
+        let (stmt, features) = Stmt::parse_schema(sql).unwrap().unwrap();
+        let StmtKind::CreateTable(create) = stmt.kind else {
+            panic!("table");
+        };
+        let (table, _, _) =
+            schema_table_definition(&create, sql, 2, &features, Schema::Main).unwrap();
+        let expr = table.columns[0].default.as_ref().unwrap();
+        assert!(crate::bind::constant_default(expr));
+        let err = schema_table_definition(&create, sql, 2, &features, Schema::Temp)
+            .err()
+            .unwrap();
+        assert_eq!(err.message, "default value of column [x] is not constant");
+    }
 }

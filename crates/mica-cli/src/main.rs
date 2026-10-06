@@ -4,7 +4,7 @@
 use mica_engine::{Connection, OpenOptions, ResultCode, Step, ValueRef};
 use mica_storage::vfs::Vfs;
 use mica_types::{Value, convert, functions};
-use mica_vfs_os::OsVfs;
+use mica_vfs_os::{OsMemoryVfs, OsVfs};
 use std::io::{self, BufRead, IsTerminal, Write};
 
 const VERSION: &str = concat!(
@@ -151,7 +151,7 @@ fn entry() -> Result<i32, Box<dyn std::error::Error>> {
     let notice = bare.then_some("Connected to a transient in-memory database.\n");
     match path {
         None => run(
-            Connection::open_in_memory,
+            || Connection::open_in_memory_with(OsMemoryVfs::new()),
             ":memory:",
             shell,
             &commands,
@@ -159,7 +159,7 @@ fn entry() -> Result<i32, Box<dyn std::error::Error>> {
             notice,
         ),
         Some((path, _)) if path == ":memory:" => run(
-            Connection::open_in_memory,
+            || Connection::open_in_memory_with(OsMemoryVfs::new()),
             &path,
             shell,
             &commands,
