@@ -396,17 +396,24 @@ impl<V: Vfs> Evaluator<'_, V> {
         if let Some(result) = self.subqueries.get(site).and_then(|c| c.result.as_ref()) {
             return Ok(Rc::clone(result));
         }
-        let result = Rc::new(match mode {
+        // SQLite never runs a subquery whose operand sqlite3ExprSimplifiedAndOr drops from a
+        // branch condition (`expr::simplify_and_or`); Mica still evaluates the operand, so it
+        // and every query it runs keep the plan from before ordered scans.
+        let dropped = self.dropped.contains(&q.span);
+        self.discard_depth += usize::from(dropped);
+        let result = match mode {
             0 if indexed && self.subqueries.get(site).is_some_and(|c| c.reusable) => {
                 // Direct index access never executes the RHS sorter (111384-111399).
                 let mut direct = q.clone();
                 direct.order_by.clear();
-                self.query(&direct, outer, false)?
+                self.query(&direct, outer, false)
             }
-            0 => self.query(q, outer, false)?,
-            1 => self.scalar_query(q, outer, false)?,
-            _ => self.scalar_query(q, outer, true)?,
-        });
+            0 => self.query(q, outer, false),
+            1 => self.scalar_query(q, outer, false),
+            _ => self.scalar_query(q, outer, true),
+        };
+        self.discard_depth -= usize::from(dropped);
+        let result = Rc::new(result?);
         if let Some(c) = self.subqueries.get_mut(site)
             && c.reusable
             && snapshot
@@ -831,7 +838,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
                 defer_rows: q.limit.is_some() && cap.is_none(),
-                ordered_scans: self.source_depth == 0,
+                ordered_scans: self.source_depth == 0 && self.discard_depth == 0,
                 discard,
                 insert: core_insert,
             },
@@ -3441,6 +3448,7 @@ impl JoinCursor {
                 &self.plan.fields,
                 &self.row,
                 outer,
+                false,
             )? {
                 self.done = true;
                 return Ok(None);
@@ -3538,8 +3546,14 @@ impl JoinCursor {
                                     return Err(crate::corrupt());
                                 }
                                 target.clone_from_slice(&row);
-                                if test_terms(eval, &l.local, &self.plan.fields, &self.row, outer)?
-                                {
+                                if test_terms(
+                                    eval,
+                                    &l.local,
+                                    &self.plan.fields,
+                                    &self.row,
+                                    outer,
+                                    false,
+                                )? {
                                     filtered.push(row);
                                 }
                             }
@@ -3578,11 +3592,11 @@ impl JoinCursor {
                 }
                 target.clone_from_slice(&row);
                 if matches!(frame.source, Some(SourceRows::Table(_)))
-                    && !test_terms(eval, &l.local, &self.plan.fields, &self.row, outer)?
+                    && !test_terms(eval, &l.local, &self.plan.fields, &self.row, outer, false)?
                 {
                     continue;
                 }
-                if !test_terms(eval, &l.on, &self.plan.fields, &self.row, outer)? {
+                if !test_terms(eval, &l.on, &self.plan.fields, &self.row, outer, true)? {
                     continue;
                 }
                 frame.matched = true;
@@ -3601,22 +3615,24 @@ impl JoinCursor {
                 self.level -= 1;
                 continue;
             }
-            if test_terms(eval, &l.filters, &self.plan.fields, &self.row, outer)? {
+            if test_terms(eval, &l.filters, &self.plan.fields, &self.row, outer, false)? {
                 self.level += 1;
             }
         }
     }
 }
+/// `outer_join`: the terms are a LEFT JOIN's ON clause (`Evaluator::condition`).
 fn test_terms<V: Vfs>(
     eval: &mut Evaluator<'_, V>,
     terms: &[Expr],
     fields: &[Field],
     row: &[Value],
     outer: &[Scope<'_>],
+    outer_join: bool,
 ) -> Result<bool> {
     let scopes = scopes_with(fields, row, outer);
     for e in terms {
-        if ops::truth(&eval.predicate_expr(e, &scopes, None)?) != Some(true) {
+        if ops::truth(&eval.condition(e, &scopes, None, !outer_join)?) != Some(true) {
             return Ok(false);
         }
     }

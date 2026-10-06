@@ -22,6 +22,13 @@ pub(crate) struct Evaluator<'a, V: Vfs> {
     /// executed inside it, scalar, IN and EXISTS subqueries included, keeps the plan from before
     /// ordered scans.
     pub source_depth: usize,
+    /// Positive while a subquery runs that SQLite never runs because its operand is dropped
+    /// from a branch condition (`dropped`); every query executed meanwhile keeps the plan from
+    /// before ordered scans as well.
+    pub discard_depth: usize,
+    /// Spans of the subqueries in the operands that sqlite3ExprSimplifiedAndOr drops from the
+    /// branch conditions being evaluated (`expr::simplify_and_or`).
+    pub dropped: Vec<mica_sql::ast::Span>,
     pub subqueries: Vec<crate::query::CachedSubquery>,
     pub descriptions: Vec<crate::query::QueryDescription>,
     pub read_tables: Vec<(crate::catalog::Schema, u32)>,

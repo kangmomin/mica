@@ -612,6 +612,33 @@ impl<V: Vfs> Evaluator<'_, V> {
         scopes: &[Scope<'_>],
         aggs: Option<&Aggregates>,
     ) -> Result<Value> {
+        self.condition(expr, scopes, aggs, true)
+    }
+    /// A branch condition. While it is evaluated, the subqueries in the operands that SQLite
+    /// drops from it (`simplify_and_or`) are listed in `dropped`. `simplified` is false for a
+    /// LEFT JOIN's ON terms: SQLite marks them EP_OuterON, and then no operand is ever dropped
+    /// (ExprAlwaysTrue/ExprAlwaysFalse, sqlite3.c:18994-18995).
+    pub(crate) fn condition(
+        &mut self,
+        expr: &Expr,
+        scopes: &[Scope<'_>],
+        aggs: Option<&Aggregates>,
+        simplified: bool,
+    ) -> Result<Value> {
+        let mark = self.dropped.len();
+        if simplified {
+            simplify_and_or(expr, &mut self.dropped);
+        }
+        let result = self.branch(expr, scopes, aggs);
+        self.dropped.truncate(mark);
+        result
+    }
+    fn branch(
+        &mut self,
+        expr: &Expr,
+        scopes: &[Scope<'_>],
+        aggs: Option<&Aggregates>,
+    ) -> Result<Value> {
         // Branch contexts use sqlite3ExprIfTrue/False (sqlite3.c:113874,114017).
         // An AND/OR used as a result value still evaluates both operands.
         let mut tasks = vec![PredicateTask::Eval(expr)];
@@ -670,6 +697,101 @@ impl<V: Vfs> Evaluator<'_, V> {
             }
         }
         values.pop().ok_or_else(crate::corrupt)
+    }
+}
+
+/// sqlite3ExprSimplifiedAndOr (sqlite3.c:110673-110685) applied to a branch condition without
+/// evaluating anything. sqlite3ExprIfTrue/IfFalse simplify every AND/OR they code (113889,
+/// 114063), so SQLite never runs the operands this drops; their subqueries are added to
+/// `dropped`. Returns the node SQLite codes in place of `e`. The branch context continues
+/// through NOT and IS [NOT] TRUE/FALSE (TK_NOT, TK_TRUTH). It also continues through COLLATE,
+/// although SQLite codes a COLLATE operand as a value in CASE WHEN: a WHERE term
+/// `(x OR 1) COLLATE BINARY` never runs x in O2, and listing more subqueries only keeps more of
+/// them on the earlier plan. Mica itself still evaluates every operand as before (`branch`);
+/// the list only keeps those subqueries on the plan from before ordered scans, where a reversed
+/// or shortened scan would change which of their rows fails first.
+fn simplify_and_or<'e>(e: &'e Expr, dropped: &mut Vec<Span>) -> &'e Expr {
+    let node = unparenthesized(e);
+    match &node.kind {
+        ExprKind::Binary {
+            op: op @ (BinaryOp::And | BinaryOp::Or),
+            left,
+            right,
+        } => {
+            let right = simplify_and_or(right, dropped);
+            let left = simplify_and_or(left, dropped);
+            let and = *op == BinaryOp::And;
+            let (kept, gone) = if always(left, true) || always(right, false) {
+                if and { (right, left) } else { (left, right) }
+            } else if always(right, true) || always(left, false) {
+                if and { (left, right) } else { (right, left) }
+            } else {
+                return node;
+            };
+            subqueries(gone, dropped);
+            kept
+        }
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            expr,
+        }
+        | ExprKind::Collate { expr, .. } => {
+            simplify_and_or(expr, dropped);
+            node
+        }
+        ExprKind::Binary {
+            op: BinaryOp::Is | BinaryOp::IsNot,
+            left,
+            right,
+        } if matches!(
+            unparenthesized(right).kind,
+            ExprKind::BooleanName { .. } | ExprKind::Literal(Literal::Boolean(_))
+        ) =>
+        {
+            simplify_and_or(left, dropped);
+            node
+        }
+        _ => node,
+    }
+}
+
+/// ExprAlwaysTrue/ExprAlwaysFalse (sqlite3.c:18994-18995): an integer literal that fits in 32
+/// bits carries EP_IsTrue or EP_IsFalse (sqlite3ExprAlloc, 109288), and so does a TRUE/FALSE
+/// keyword. A TRUE/FALSE that names a column counts as well, which only keeps more subqueries
+/// on the earlier plan.
+fn always(e: &Expr, truth: bool) -> bool {
+    match &unparenthesized(e).kind {
+        ExprKind::Literal(Literal::Number(n)) => matches!(
+            mica_types::convert::numeric_literal(n, false),
+            Ok(Value::Integer(v)) if (0..=i64::from(i32::MAX)).contains(&v) && (v != 0) == truth
+        ),
+        ExprKind::Literal(Literal::Boolean(b)) | ExprKind::BooleanName { value: b, .. } => {
+            *b == truth
+        }
+        _ => false,
+    }
+}
+
+fn unparenthesized(mut e: &Expr) -> &Expr {
+    while let ExprKind::Parenthesized(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// The subqueries of `e` (scalar, EXISTS and IN), not looking inside them.
+fn subqueries(e: &Expr, out: &mut Vec<Span>) {
+    let mut pending = vec![e];
+    while let Some(e) = pending.pop() {
+        match &e.kind {
+            ExprKind::Subquery(q) | ExprKind::Exists(q) => out.push(q.span),
+            ExprKind::In {
+                set: InSet::Select(q),
+                ..
+            } => out.push(q.span),
+            _ => {}
+        }
+        pending.extend(crate::bind::children(e));
     }
 }
 
