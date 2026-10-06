@@ -18,36 +18,93 @@ impl Parser<'_> {
         } else {
             InsertSource::Select(Box::new(self.select()?))
         };
+        let mut upsert = Vec::new();
         while self.at("ON")? {
-            self.schema_extension("UPSERT ON CONFLICT")?;
+            if self.in_trigger {
+                // Preserve the stored-schema capability marker as well as G5.
+                self.schema_extension("UPSERT ON CONFLICT")?;
+            }
+            if matches!(source, InsertSource::DefaultValues) {
+                return Err(syntax(self.token(0)?));
+            }
             self.bump()?;
             self.expect("CONFLICT")?;
-            let target = self.eat("(")?;
-            if target {
-                self.ordering_terms(false)?;
+            let mut target_where_has_parameter = false;
+            let mut target_where_has_subquery = false;
+            let target = if self.eat("(")? {
+                let terms = self.ordering_terms(true)?;
                 self.expect(")")?;
-                self.optional_expr("WHERE")?;
-            }
+                let (parameters, subqueries) = (self.parameter_count, self.subquery_count);
+                let where_clause = self.optional_expr("WHERE")?;
+                target_where_has_parameter = self.parameter_count != parameters;
+                target_where_has_subquery = self.subquery_count != subqueries;
+                Some(UpsertTarget {
+                    terms,
+                    where_clause,
+                })
+            } else {
+                None
+            };
             self.expect("DO")?;
-            if !self.eat("NOTHING")? {
+            let subqueries = self.subquery_count;
+            let mut do_update_has_row_value = false;
+            let action = if self.eat("NOTHING")? {
+                UpsertAction::DoNothing
+            } else {
                 self.expect("UPDATE")?;
                 self.expect("SET")?;
+                let mut assignments = Vec::new();
                 loop {
-                    if self.eat("(")? {
-                        self.name_list()?;
+                    let start = self.token(0)?.span.start;
+                    let columns = if self.eat("(")? {
+                        do_update_has_row_value = true;
+                        let names = self.name_list()?;
                         self.expect(")")?;
+                        names
                     } else {
-                        self.name()?;
-                    }
+                        vec![self.name()?]
+                    };
                     self.expect("=")?;
-                    self.expr(0)?;
+                    let value = self.expr(0)?;
+                    assignments.push(Assignment {
+                        columns,
+                        value,
+                        span: Span {
+                            start,
+                            end: self.last_end,
+                        },
+                    });
                     if !self.eat(",")? {
                         break;
                     }
                 }
-                self.optional_expr("WHERE")?;
-            }
-            if !target {
+                if assignments
+                    .iter()
+                    .fold(0usize, |n, a| n.saturating_add(a.columns.len()))
+                    > 2000
+                {
+                    return Err(error("too many columns in set list"));
+                }
+                let where_clause = self.optional_expr("WHERE")?;
+                UpsertAction::DoUpdate {
+                    assignments,
+                    where_clause,
+                }
+            };
+            let targetless = target.is_none();
+            upsert.push(Upsert {
+                target,
+                action,
+                target_where_has_parameter,
+                target_where_has_subquery,
+                do_update_has_subquery: self.subquery_count != subqueries,
+                do_update_has_row_value,
+            });
+            // parse.y: the final, targetless clause cannot have a successor.
+            if targetless {
+                if self.at("ON")? {
+                    return Err(syntax(self.token(0)?));
+                }
                 break;
             }
         }
@@ -63,6 +120,7 @@ impl Parser<'_> {
             alias,
             columns,
             source,
+            upsert,
         })
     }
     pub(super) fn update(&mut self) -> Result<Update> {

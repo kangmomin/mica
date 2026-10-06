@@ -260,7 +260,27 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             }
+            "ignore_check_constraints" | "count_changes" => {
+                if !describe && let Some(value) = &argument {
+                    let enabled = get_boolean(value);
+                    if name == "ignore_check_constraints" {
+                        self.state.upsert_ignore_checks = enabled;
+                    } else {
+                        self.state.upsert_count_changes = enabled;
+                    }
+                }
+            }
             "journal_mode" => {
+                // SQLite's prefix decoder, sqlite3.c:138408–138415 and
+                // 137974–137977: precisely o/of/off request OFF. The marker
+                // is sticky; keep this PRAGMA's existing result unchanged.
+                if !describe
+                    && argument
+                        .as_deref()
+                        .is_some_and(|s| ["o", "of", "off"].iter().any(|off| catalog::same(s, off)))
+                {
+                    self.state.upsert_journal_off = true;
+                }
                 if argument
                     .as_deref()
                     .is_some_and(|mode| catalog::same(mode, "wal"))

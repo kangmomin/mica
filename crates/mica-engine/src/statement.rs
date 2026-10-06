@@ -510,6 +510,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                     // supplies zero expressions when an explicit list is present.
                     return Err(error(format!("0 values for {targets} columns")));
                 }
+                if !i.upsert.is_empty() {
+                    self.validate_upsert(&t, i)?;
+                }
                 self.validate_dml_triggers(&t, &TriggerEvent::Insert)?;
                 self.validate_replace_triggers(&t, i.conflict)?;
             }

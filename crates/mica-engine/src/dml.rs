@@ -25,6 +25,7 @@ pub(crate) struct AutoIncrement {
 pub(crate) struct InsertTarget {
     table: Table,
     columns: Vec<usize>,
+    upsert: Option<crate::upsert::PreparedUpsert>,
 }
 
 pub(crate) fn single_values(source: &InsertSource) -> Option<&[Expr]> {
@@ -42,6 +43,14 @@ pub(crate) fn single_values(source: &InsertSource) -> Option<&[Expr]> {
 
 impl<V: Vfs> Evaluator<'_, V> {
     pub(crate) fn register_insert_journal(&mut self, table: &Table, insert: &Insert) {
+        if !insert.upsert.is_empty() {
+            // G7 guarantees mayAbort for every supported multi-row VALUES.
+            // A single row never sets isMultiWrite, even for DO UPDATE:
+            // sqlite3.c:132830–132840,132899,152713–152725,87652–87661.
+            self.state.statement_multi_write = single_values(&insert.source).is_none();
+            self.state.statement_may_abort = true;
+            return;
+        }
         // sqlite3.c:132899,86980,87652: FULL keeps the transaction only when
         // the compiled program has both multiple writes and aborting checks.
         self.state.statement_multi_write |= match &insert.source {
@@ -58,15 +67,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         // sqlite3Insert passes ipkColumn>=0 as pkChng (sqlite3.c:133437): a
         // supplied rowid gets a uniqueness check (134105-134113) whose ABORT
         // halt marks the program mayAbort (sqlite3HaltConstraint, 125900).
-        let rowid_supplied = match &insert.source {
-            InsertSource::DefaultValues => false,
-            InsertSource::Select(_) if insert.columns.is_empty() => table.rowid_alias.is_some(),
-            InsertSource::Select(_) => insert.columns.iter().any(|n| {
-                table
-                    .target(&n.value)
-                    .is_some_and(|i| i == table.columns.len() || Some(i) == table.rowid_alias)
-            }),
-        };
+        let rowid_supplied = crate::upsert::rowid_supplied(table, insert);
         self.state.statement_may_abort |= (rowid_supplied && aborts(table.rowid_conflict))
             || table.columns.iter().any(|c| c.not_null.is_some_and(aborts))
             || (!table.checks.is_empty()
@@ -180,7 +181,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                 })
                 .collect::<Result<_>>()?
         };
+        let upsert = self.prepare_upsert_row(&table, insert)?;
         let target = InsertTarget {
+            upsert,
             table,
             columns: targets,
         };
@@ -249,7 +252,9 @@ impl<V: Vfs> Evaluator<'_, V> {
         if let Some(i) = table.rowid_alias {
             row[i] = Value::Integer(before_id);
         }
-        self.affinity(table, &mut row);
+        if target.upsert.is_none() {
+            self.affinity(table, &mut row);
+        }
         row.push(Value::Integer(before_id));
         if !self.fire_triggers(table, &event, TriggerTime::Before, None, Some(&row))? {
             return Ok(());
@@ -268,7 +273,11 @@ impl<V: Vfs> Evaluator<'_, V> {
             row[i] = Value::Integer(rowid);
         }
         row[table.columns.len()] = Value::Integer(rowid);
-        if !self.constraints(table, &mut row, None, self.trigger_conflict)? {
+        if let Some(upsert) = &target.upsert {
+            if !self.upsert_candidate(table, &mut row, upsert)? {
+                return Ok(());
+            }
+        } else if !self.constraints(table, &mut row, None, self.trigger_conflict)? {
             return Ok(());
         }
         self.write_row(table, rowid, &row)?;
@@ -521,7 +530,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         self.sql = sql;
         result
     }
-    fn affinity(&self, t: &Table, row: &mut [Value]) {
+    pub(crate) fn affinity(&self, t: &Table, row: &mut [Value]) {
         for (value, column) in row.iter_mut().zip(&t.columns) {
             *value = convert::apply_affinity(value, column.affinity);
         }
@@ -577,9 +586,29 @@ impl<V: Vfs> Evaluator<'_, V> {
         old: Option<i64>,
         override_conflict: Option<Conflict>,
     ) -> Result<bool> {
+        if !self.row_constraints(t, row, override_conflict, None, false)? {
+            return Ok(false);
+        }
+        self.unique_constraints(t, row, old, override_conflict)
+    }
+    /// The common NOT NULL/CHECK primitive. Ordinary DML passes the full mask
+    /// and retains its existing affinity timing and constraint order.
+    pub(crate) fn row_constraints(
+        &mut self,
+        t: &Table,
+        row: &mut [Value],
+        override_conflict: Option<Conflict>,
+        assigned: Option<&BTreeSet<usize>>,
+        upsert_insert: bool,
+    ) -> Result<bool> {
         // sqlite3.c:133759 sqlite3GenerateConstraintChecks: NOT NULL, CHECK,
         // rowid, then unique indexes. Constraint checks precede any row mutation.
         for (i, col) in t.columns.iter().enumerate() {
+            if assigned.is_some_and(|set| !set.contains(&i))
+                || (upsert_insert && t.rowid_alias == Some(i))
+            {
+                continue;
+            }
             if let Some(conflict) = col.not_null
                 && is_null(&row[i])
             {
@@ -598,8 +627,17 @@ impl<V: Vfs> Evaluator<'_, V> {
                 );
             }
         }
+        // OP_Affinity before CHECK, but after NOT NULL (133943–133946).
+        if upsert_insert && !t.checks.is_empty() {
+            self.affinity(t, row);
+        }
         let fields = table_fields(t, None);
         for (expr, name) in &t.checks {
+            if let Some(assigned) = assigned
+                && !crate::upsert::references_updated(expr, t, assigned)?
+            {
+                continue;
+            }
             if ops::truth(&self.with_date_time_context(
                 mica_types::datetime::DateTimeContext::Check,
                 |eval| {
@@ -625,7 +663,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 );
             }
         }
-        self.unique_constraints(t, row, old, override_conflict)
+        Ok(true)
     }
     fn unique_constraints(
         &mut self,
@@ -746,7 +784,7 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         Ok(())
     }
-    fn violation(&mut self, conflict: Conflict, message: String) -> Result<bool> {
+    pub(crate) fn violation(&mut self, conflict: Conflict, message: String) -> Result<bool> {
         if conflict == Conflict::Ignore {
             return Ok(false);
         }
@@ -840,6 +878,17 @@ impl<V: Vfs> Evaluator<'_, V> {
     /// same order (old keys, new record size, new keys), all before the first write; any error
     /// rolls the statement back (statement.rs), so writes made before it were never visible.
     pub(crate) fn rewrite_row(&mut self, t: &Table, rowid: i64, row: &[Value]) -> Result<()> {
+        self.rewrite_row_masked(t, rowid, row, None)
+    }
+    /// UPSERT's assigned-column mask applies to both checks and maintenance.
+    /// A full mask retains ordinary UPDATE's previous evaluation and write order.
+    pub(crate) fn rewrite_row_masked(
+        &mut self,
+        t: &Table,
+        rowid: i64,
+        row: &[Value],
+        assigned: Option<&BTreeSet<usize>>,
+    ) -> Result<()> {
         let mut c = self.state.database(t.schema).table_cursor(t.root)?;
         if !self
             .state
@@ -852,6 +901,20 @@ impl<V: Vfs> Evaluator<'_, V> {
         self.state.database(t.schema).payload(&mut c, &mut bytes)?;
         let old = t.record_values(rowid, catalog::decode_record(&bytes)?)?;
         let indexes = self.state.schema(t.schema).indexes(&t.name);
+        let indexes = if let Some(assigned) = assigned {
+            indexes
+                .into_iter()
+                .filter_map(
+                    |index| match crate::upsert::index_updated(t, &index, assigned) {
+                        Ok(true) => Some(Ok(index)),
+                        Ok(false) => None,
+                        Err(e) => Some(Err(e)),
+                    },
+                )
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            indexes
+        };
         let mut old_keys = Vec::new();
         for index in &indexes {
             old_keys.push(self.index_key(t, index, &old)?);

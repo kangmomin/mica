@@ -25,6 +25,7 @@ mod pragma;
 mod query;
 mod statement;
 mod trigger;
+mod upsert;
 
 use bind::Parameters;
 use catalog::Catalog;
@@ -89,6 +90,10 @@ struct ConnectionState<V: Vfs> {
     total_changes: i64,
     last_insert_rowid: i64,
     recursive_triggers: bool,
+    // U5a gates only; these markers do not change ordinary DML or PRAGMA output.
+    upsert_ignore_checks: bool,
+    upsert_count_changes: bool,
+    upsert_journal_off: bool,
     active_readers: usize,
     failure_conflict: Conflict,
     autoincrement: Vec<dml::AutoIncrement>,
@@ -159,6 +164,9 @@ impl<V: Vfs> Connection<V> {
                 total_changes: 0,
                 last_insert_rowid: 0,
                 recursive_triggers: false,
+                upsert_ignore_checks: false,
+                upsert_count_changes: false,
+                upsert_journal_off: false,
                 active_readers: 0,
                 failure_conflict: Conflict::Abort,
                 autoincrement: Vec::new(),

@@ -156,6 +156,9 @@ impl Parser<'_> {
                 }
                 InSet::Table(table)
             };
+            if matches!(set, InSet::Select(_) | InSet::Table(_)) {
+                self.subquery_count = self.subquery_count.saturating_add(1);
+            }
             if matches!(&set, InSet::List(list) if list.is_empty()) {
                 // parse.y, sqlite3.c:175446-175460: discard the operand and
                 // produce TK_TRUEFALSE, which also controls IS truth tests.
@@ -260,6 +263,7 @@ impl Parser<'_> {
     }
     fn parenthesized_expr(&mut self) -> Result<ExprKind> {
         if self.at("SELECT")? || self.at("VALUES")? || (self.schema_loading && self.at("WITH")?) {
+            self.subquery_count = self.subquery_count.saturating_add(1);
             let select = self.select()?;
             self.expect(")")?;
             Ok(ExprKind::Subquery(Box::new(select)))
@@ -310,6 +314,7 @@ impl Parser<'_> {
         })
     }
     fn exists_expr(&mut self) -> Result<ExprKind> {
+        self.subquery_count = self.subquery_count.saturating_add(1);
         self.expect("(")?;
         let select = self.select()?;
         self.expect(")")?;
@@ -368,6 +373,7 @@ impl Parser<'_> {
                 ExprKind::Literal(Literal::Blob(bytes))
             }
             TokenKind::Parameter => {
+                self.parameter_count = self.parameter_count.saturating_add(1);
                 // parse.y expr ::= VARIABLE, sqlite3.c:175249-175262:
                 // #digits denote VDBE registers only during SQLite's internal parse.
                 if token.text.starts_with('#')

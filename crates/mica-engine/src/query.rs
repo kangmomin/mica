@@ -2393,7 +2393,7 @@ fn grouping_orders_result(
     Ok(true)
 }
 
-fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
+pub(crate) fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
     // Source spans identify occurrences, not expression identity.
     match (&a.kind, &b.kind) {
         (ExprKind::Identifier(a), ExprKind::Identifier(b)) => {
