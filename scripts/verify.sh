@@ -42,6 +42,22 @@ for crate in "${ENGINE_CRATES[@]}"; do
   fi
 done
 
+step "engine source keeps host services behind Vfs"
+# U4 plan 3a(h): wasm compilation alone does not detect all forbidden std APIs.
+python3 - <<'PY'
+from pathlib import Path
+import re
+
+for crate in ("mica-types", "mica-sql", "mica-storage", "mica-engine"):
+    for path in Path("crates", crate, "src").rglob("*.rs"):
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+        direct = re.search(r"\bstd\s*::\s*(?:fs|time|env|thread|process)\b", source)
+        grouped = any(re.search(r"\b(?:fs|time|env|thread|process)\b", group)
+                      for group in re.findall(r"\buse\s+std\s*::\s*\{(.*?)\}\s*;", source, re.S))
+        if direct or grouped:
+            raise SystemExit(f"host service in engine source: {path}")
+PY
+
 step "D8 wasm32-unknown-unknown build"
 wasm_pkgs=()
 for crate in "${ENGINE_CRATES[@]}" mica-wasm; do

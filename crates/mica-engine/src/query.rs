@@ -2327,7 +2327,7 @@ fn having_to_where(
             } => return Ok(()),
             ExprKind::Function(f) => {
                 let info = mica_types::functions::lookup(&f.name.value, f.args.len())?;
-                if !info.deterministic
+                if !(info.deterministic || info.slow_change)
                     || info.evaluation == mica_types::functions::Evaluation::Aggregate
                 {
                     return Ok(());
@@ -2428,7 +2428,8 @@ fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
         (ExprKind::Function(a), ExprKind::Function(b)) => {
             same(&a.name.value, &b.name.value)
                 && a.distinct == b.distinct
-                && a.star == b.star
+                // id(*) and id() have the same empty argument list in SQLite
+                // (sqlite3.c:175314–175317), including compound ORDER BY matching.
                 && a.args.len() == b.args.len()
                 && a.args
                     .iter()

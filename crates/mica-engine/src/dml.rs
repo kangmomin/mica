@@ -600,13 +600,18 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         let fields = table_fields(t, None);
         for (expr, name) in &t.checks {
-            if ops::truth(&self.predicate_expr(
-                expr,
-                &[Scope {
-                    fields: &fields,
-                    values: row,
-                }],
-                None,
+            if ops::truth(&self.with_date_time_context(
+                mica_types::datetime::DateTimeContext::Check,
+                |eval| {
+                    eval.predicate_expr(
+                        expr,
+                        &[Scope {
+                            fields: &fields,
+                            values: row,
+                        }],
+                        None,
+                    )
+                },
             )?) == Some(false)
             {
                 let action = override_conflict.unwrap_or(Conflict::Abort);
@@ -764,6 +769,10 @@ impl<V: Vfs> Evaluator<'_, V> {
             values: row,
         }];
         let sql = std::mem::replace(&mut self.sql, index.sql.clone());
+        let previous_context = std::mem::replace(
+            &mut self.date_time_context,
+            mica_types::datetime::DateTimeContext::Index,
+        );
         let result = (|| {
             if let Some(predicate) = &index.predicate
                 && ops::truth(&self.predicate_expr(predicate, &scopes, None)?) != Some(true)
@@ -782,6 +791,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             )?;
             Ok(Some(key))
         })();
+        self.date_time_context = previous_context;
         self.sql = sql;
         result
     }

@@ -97,6 +97,12 @@ impl<F: VfsFile> VfsFile for SqliteFile<F> {
 }
 impl<V: Vfs> Vfs for DeferredVfs<V> {
     type File = SqliteFile<V::File>;
+    fn current_time(&self) -> Result<i64> {
+        self.vfs.current_time()
+    }
+    fn local_time(&self, unix_seconds: i64) -> Result<mica_types::datetime::LocalTime> {
+        self.vfs.local_time(unix_seconds)
+    }
     fn open(&self, path: &str, options: mica_storage::vfs::OpenOptions) -> Result<Self::File> {
         let main = path == self.path;
         let file = if main {
@@ -162,6 +168,9 @@ pub(crate) fn database_error(error: crate::Error) -> crate::Error {
 }
 
 impl<V: Vfs> EnginePager<V> {
+    pub(crate) fn vfs(&self) -> Rc<V> {
+        Rc::clone(&self.source.vfs)
+    }
     pub(crate) fn new(vfs: V, path: &str, options: crate::OpenOptions) -> Result<Self> {
         // sqlite3PagerOpen, sqlite3.c:61455-61495: the database is known by its full pathname.
         let path = vfs.full_path(path)?;

@@ -220,7 +220,18 @@ impl Parser<'_> {
             .iter()
             .any(|s| token.is(s))
         {
-            ExprKind::Literal(Literal::CurrentTime(token.text.to_ascii_uppercase()))
+            // CTIME_KW is a zero-argument function, without the function-call
+            // parentheses grammar (sqlite3.c:175321–175324). Lower it here so
+            // normal parsing and schema parsing share binding and constancy.
+            ExprKind::Function(FunctionCall {
+                name: Self::token_name(token),
+                distinct: false,
+                explicit_all: false,
+                star: false,
+                args: Vec::new(),
+                order_by: Vec::new(),
+                filter: None,
+            })
         } else {
             self.atom(token)?
         };
@@ -390,6 +401,14 @@ impl Parser<'_> {
                     } else {
                         self.expr_list(true)?
                     };
+                    // Check before AND's integer-zero folding can discard this
+                    // call (sqlite3.c:109471–109487, SQLITE_LIMIT_FUNCTION_ARG).
+                    if args.len() > 127 {
+                        return Err(error(format!(
+                            "too many arguments on function {}",
+                            name.value
+                        )));
+                    }
                     let order_by = if self.eat("ORDER")? {
                         self.expect("BY")?;
                         self.ordering_terms(true)?

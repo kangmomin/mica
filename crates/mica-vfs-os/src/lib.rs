@@ -1,7 +1,10 @@
 //! Native filesystem implementation of Mica's VFS.
 #![forbid(unsafe_code)]
 
-use mica_storage::vfs::{OpenOptions, Vfs, VfsFile};
+mod clock;
+mod timezone;
+
+use mica_storage::vfs::{MemoryFile, MemoryVfs, OpenOptions, Vfs, VfsFile};
 use mica_types::{Error, Result, ResultCode};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -62,6 +65,43 @@ fn cant_open() -> Error {
 /// POSIX locks (sqlite3.c:39043-39104).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsVfs;
+
+/// Private memory storage with the same host clock and time zone as [`OsVfs`].
+/// The native CLI uses this for `:memory:` databases.
+#[derive(Clone, Default)]
+pub struct OsMemoryVfs(MemoryVfs);
+
+impl OsMemoryVfs {
+    /// Creates a fresh in-memory namespace with host time services.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Vfs for OsMemoryVfs {
+    type File = MemoryFile;
+    fn current_time(&self) -> Result<i64> {
+        clock::current_time()
+    }
+    fn local_time(&self, unix_seconds: i64) -> Result<mica_types::datetime::LocalTime> {
+        timezone::local_time(unix_seconds)
+    }
+    fn open(&self, path: &str, options: OpenOptions) -> Result<Self::File> {
+        self.0.open(path, options)
+    }
+    fn delete(&self, path: &str) -> Result<()> {
+        self.0.delete(path)
+    }
+    fn exists(&self, path: &str) -> Result<bool> {
+        self.0.exists(path)
+    }
+    fn sync_dir(&self, path: &str) -> Result<()> {
+        self.0.sync_dir(path)
+    }
+    fn full_path(&self, path: &str) -> Result<String> {
+        self.0.full_path(path)
+    }
+}
 
 /// Open OS file. The exclusive lock, when requested, is released on drop.
 pub struct OsFile {
@@ -311,6 +351,12 @@ fn full_path(path: &str) -> Result<String> {
 
 impl Vfs for OsVfs {
     type File = OsFile;
+    fn current_time(&self) -> Result<i64> {
+        clock::current_time()
+    }
+    fn local_time(&self, unix_seconds: i64) -> Result<mica_types::datetime::LocalTime> {
+        timezone::local_time(unix_seconds)
+    }
     fn open(&self, path: &str, options: OpenOptions) -> Result<OsFile> {
         open_with(path, options, lock::exclusive)
     }

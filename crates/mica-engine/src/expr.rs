@@ -2,7 +2,7 @@
 use crate::{
     bind::{metadata, missing, pair_collation, resolve},
     error,
-    eval::{Evaluator, FunctionEnv},
+    eval::Evaluator,
     query::{Field, Scope},
 };
 use mica_sql::ast::*;
@@ -93,7 +93,9 @@ fn in_list_constant(list: &[Expr], scopes: &[Scope<'_>]) -> Result<bool> {
             }
             ExprKind::Function(f) => {
                 let info = functions::lookup(&f.name.value, f.args.len())?;
-                if !info.deterministic || info.evaluation == Evaluation::Aggregate {
+                if !(info.deterministic || info.slow_change)
+                    || info.evaluation == Evaluation::Aggregate
+                {
                     return Ok(false);
                 }
             }
@@ -308,8 +310,8 @@ impl<V: Vfs> Evaluator<'_, V> {
                 mica_sql::ast::Literal::Number(n) => convert::numeric_literal(n, false)?,
                 mica_sql::ast::Literal::String(s) => Value::text(s),
                 mica_sql::ast::Literal::Blob(b) => Value::blob(b),
-                mica_sql::ast::Literal::CurrentTime(_) => {
-                    return Err(error("current time is not supported"));
+                mica_sql::ast::Literal::CurrentTime(name) => {
+                    functions::call_with_context(name, &[], &self.function_env(Collation::Binary))?
                 }
             },
             Identifier(names) => match resolve(names, scopes)? {
@@ -541,12 +543,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                             args.push(cached(cache, e)?);
                             coll = coll.or(metadata(e, scopes)?.collation);
                         }
-                        let context = FunctionEnv {
-                            changes: self.state.changes,
-                            total_changes: self.state.total_changes,
-                            last_insert_rowid: self.state.last_insert_rowid,
-                            collation: coll.unwrap_or(Collation::Binary),
-                        };
+                        let context = self.function_env(coll.unwrap_or(Collation::Binary));
                         functions::call_with_context(&f.name.value, &args, &context)?
                     }
                 }

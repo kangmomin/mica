@@ -32,12 +32,26 @@ pub struct FunctionInfo {
     pub max_args: usize,
     /// Whether equal arguments and collation produce the same result.
     pub deterministic: bool,
+    /// Stable within a statement (SQLite SQLITE_FUNC_SLOCHNG).
+    pub slow_change: bool,
     /// Argument evaluation policy the executor must apply before calling.
     pub evaluation: Evaluation,
 }
 
 /// Connection values supplied by the engine; defaults describe a new connection.
 pub trait FunctionContext {
+    /// Statement-cached Julian milliseconds; unavailable clocks return an error.
+    fn current_time(&self) -> Result<i64> {
+        Err(error("current time unavailable"))
+    }
+    /// Host local civil time, including a possible leap second.
+    fn local_time(&self, _unix_seconds: i64) -> Result<crate::datetime::LocalTime> {
+        Err(error("local time unavailable"))
+    }
+    /// Runtime purity restriction for date.c's sqlite3NotPureFunc calls.
+    fn date_time_context(&self) -> crate::datetime::DateTimeContext {
+        crate::datetime::DateTimeContext::Normal
+    }
     /// Rows changed by the connection's most recently completed statement.
     fn changes(&self) -> i64 {
         0
@@ -76,6 +90,9 @@ pub(crate) fn too_big() -> Error {
 /// Registry reference: sqlite3.c:130411–130575.
 pub fn lookup(name: &str, argc: usize) -> Result<FunctionInfo> {
     use Evaluation::*;
+    if argc > 127 {
+        return Err(error(format!("too many arguments on function {name}")));
+    }
     let (canonical, min, max, evaluation) = match name.to_ascii_lowercase().as_str() {
         "abs" => ("abs", 1, 1, Eager),
         "char" => ("char", 0, 127, Eager),
@@ -119,6 +136,17 @@ pub fn lookup(name: &str, argc: usize) -> Result<FunctionInfo> {
         "changes" => ("changes", 0, 0, Eager),
         "total_changes" => ("total_changes", 0, 0, Eager),
         "last_insert_rowid" => ("last_insert_rowid", 0, 0, Eager),
+        // sqlite3.c:25710–25719: PURE_DATE and DFUNCTION registrations.
+        "julianday" => ("julianday", 0, 127, Eager),
+        "unixepoch" => ("unixepoch", 0, 127, Eager),
+        "date" => ("date", 0, 127, Eager),
+        "time" => ("time", 0, 127, Eager),
+        "datetime" => ("datetime", 0, 127, Eager),
+        "strftime" => ("strftime", 0, 127, Eager),
+        "timediff" => ("timediff", 2, 2, Eager),
+        "current_date" => ("current_date", 0, 0, Eager),
+        "current_time" => ("current_time", 0, 0, Eager),
+        "current_timestamp" => ("current_timestamp", 0, 0, Eager),
         "avg" => ("avg", 1, 1, Aggregate),
         "count" => ("count", 0, 1, Aggregate),
         "group_concat" => ("group_concat", 1, 2, Aggregate),
@@ -133,7 +161,16 @@ pub fn lookup(name: &str, argc: usize) -> Result<FunctionInfo> {
         name: canonical,
         min_args: min,
         max_args: max,
-        deterministic: !matches!(canonical, "changes" | "total_changes" | "last_insert_rowid"),
+        deterministic: !matches!(
+            canonical,
+            "changes"
+                | "total_changes"
+                | "last_insert_rowid"
+                | "current_date"
+                | "current_time"
+                | "current_timestamp"
+        ),
+        slow_change: crate::datetime::is_date_function(canonical),
         evaluation,
     })
 }
@@ -158,6 +195,7 @@ pub fn call_with_context(
     let a = args.first().unwrap_or(&null);
     let b = args.get(1).unwrap_or(&null);
     let result = match info.name {
+        name if info.slow_change => crate::datetime::call(name, args, context)?,
         "printf" | "format" => crate::format::call(args, context.max_length())?,
         "changes" => Value::Integer(context.changes()),
         "total_changes" => Value::Integer(context.total_changes()),
