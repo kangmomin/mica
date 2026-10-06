@@ -1,18 +1,23 @@
--- Scans whose rowid or index order satisfies ORDER BY read rows lazily and stop at LIMIT/OFFSET,
--- as SQLite's loop does: rows after the window are never read or evaluated.
+-- When the scan order (rowid or one index) satisfies ORDER BY, SQLite uses no sorter: rows go out as
+-- the scan reads them, OFFSET rows are skipped before their result columns are computed, the loop
+-- ends at LIMIT, the ORDER BY terms are never evaluated, and rows before a runtime error are output.
 CREATE TABLE t(id INTEGER PRIMARY KEY, k INT, c TEXT, a INT);
 CREATE INDEX t_k ON t(k);
-CREATE INDEX t_kc ON t(k, c);
 CREATE INDEX t_c ON t(c COLLATE NOCASE);
 INSERT INTO t VALUES(1,30,'b',1),(2,10,'A',2),(3,20,'a',3),(4,10,'c',4),(5,NULL,'B',5),
   (6,20,NULL,-9223372036854775808),(7,10,'a',7),(8,40,'C',8);
--- Rowid order, both directions, with the failing row outside the window.
+-- Rowid order, both directions; abs(a) fails on row 6 only.
 SELECT id, abs(a) FROM t ORDER BY id LIMIT 3;
 SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 2;
 SELECT id, abs(a) FROM t ORDER BY rowid LIMIT 2 OFFSET 3;
 SELECT id, abs(a) FROM t ORDER BY _rowid_ DESC LIMIT 2 OFFSET 1;
 SELECT id, abs(a) FROM t ORDER BY id LIMIT 3 OFFSET 5;
 SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 3;
+SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET 3;
+SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT -1 OFFSET 3;
+SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 2 OFFSET -1;
+SELECT id, abs(a) FROM t ORDER BY id DESC;
+SELECT id, abs(a) FROM t ORDER BY id;
 SELECT id FROM t ORDER BY id DESC, c LIMIT 2;
 SELECT id FROM t ORDER BY id COLLATE NOCASE DESC LIMIT 2;
 SELECT id FROM t ORDER BY id NULLS LAST LIMIT 2;
@@ -20,23 +25,41 @@ SELECT id FROM t ORDER BY id DESC NULLS FIRST LIMIT 2;
 SELECT id, abs(a) FROM t NOT INDEXED ORDER BY id LIMIT 2;
 SELECT id AS x FROM t ORDER BY x DESC LIMIT 2;
 SELECT id FROM t ORDER BY 1 LIMIT 2 OFFSET 1;
-SELECT id FROM t ORDER BY id, abs(a) LIMIT 2;
+-- Terms after a leading rowid term are never evaluated.
+SELECT id FROM t ORDER BY id, abs(a) LIMIT 7;
+SELECT id FROM t ORDER BY id DESC, abs(a);
+SELECT id FROM t ORDER BY rowid, abs(a) COLLATE NOCASE DESC LIMIT 7;
+SELECT id FROM t ORDER BY abs(a), id LIMIT 7;
 -- Index order: ties come in rowid order, reversed by a descending scan.
 SELECT id, k FROM t ORDER BY k LIMIT 4;
 SELECT id, k FROM t ORDER BY k DESC LIMIT 4;
 SELECT id, k, abs(a) FROM t ORDER BY k LIMIT 3 OFFSET 1;
 SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 4;
-SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 5;
-SELECT id, k, c FROM t ORDER BY k, c LIMIT 4;
-SELECT id, k, c FROM t ORDER BY k DESC, c DESC LIMIT 4;
+SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 2 OFFSET 2;
+SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 1 OFFSET 3;
+SELECT id, k, abs(a) FROM t ORDER BY k;
+SELECT id, k, abs(a) FROM t ORDER BY k DESC;
 SELECT id, c FROM t ORDER BY c COLLATE NOCASE LIMIT 4;
+SELECT id, c FROM t ORDER BY c COLLATE NOCASE DESC LIMIT 4;
 SELECT id, c FROM t ORDER BY c LIMIT 4;
 SELECT id, k FROM t ORDER BY k NULLS LAST LIMIT 3;
 SELECT id, k FROM t ORDER BY k DESC NULLS FIRST LIMIT 3;
-SELECT id, k FROM t INDEXED BY t_kc ORDER BY k LIMIT 3;
+SELECT id, k FROM t ORDER BY k ASC NULLS FIRST LIMIT 3;
+SELECT id, k FROM t INDEXED BY t_k ORDER BY k LIMIT 3;
 SELECT id, k FROM t INDEXED BY t_k ORDER BY id LIMIT 3;
 SELECT DISTINCT k FROM t ORDER BY k LIMIT 3;
 SELECT DISTINCT k FROM t ORDER BY k DESC LIMIT 2 OFFSET 1;
+SELECT DISTINCT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET 3;
+SELECT DISTINCT abs(a) FROM t ORDER BY id DESC LIMIT 2;
+-- A two-column index orders by both columns.
+CREATE TABLE t2(id INTEGER PRIMARY KEY, k INT, c TEXT, a INT);
+CREATE INDEX t2_kc ON t2(k, c);
+INSERT INTO t2 SELECT * FROM t;
+SELECT id, k, c FROM t2 ORDER BY k, c LIMIT 4;
+SELECT id, k, c FROM t2 ORDER BY k DESC, c DESC LIMIT 4;
+SELECT id, k, c, abs(a) FROM t2 ORDER BY k DESC, c DESC LIMIT 4;
+SELECT id, k, c FROM t2 ORDER BY k, c DESC LIMIT 4;
+SELECT id, k FROM t2 ORDER BY k LIMIT 4;
 -- Window edges.
 SELECT id FROM t ORDER BY k LIMIT 0;
 SELECT id FROM t ORDER BY k LIMIT -1 OFFSET 6;
@@ -49,10 +72,8 @@ SELECT 10 IN (SELECT k FROM t ORDER BY k LIMIT 2), EXISTS (SELECT 1 FROM t ORDER
 SELECT x.id FROM (SELECT id, k FROM t ORDER BY k LIMIT 3) AS x;
 CREATE TABLE u(z);
 INSERT INTO u VALUES(0),(1),(2);
-SELECT z, (SELECT id FROM t ORDER BY k LIMIT 1 OFFSET z) FROM u;
--- Failing rows inside the window still fail.
-SELECT id, abs(a) FROM t ORDER BY id LIMIT 6;
-SELECT id, abs(a) FROM t ORDER BY k DESC LIMIT 6;
+SELECT z, (SELECT id + z FROM t ORDER BY k LIMIT 1 OFFSET 1) FROM u;
+SELECT z, (SELECT id FROM t ORDER BY id DESC LIMIT 1 OFFSET 2) FROM u ORDER BY z DESC;
 -- Write statements keep reading a snapshot.
 CREATE TABLE w(id INTEGER PRIMARY KEY, v);
 INSERT INTO w VALUES(1,10),(2,20),(3,30);

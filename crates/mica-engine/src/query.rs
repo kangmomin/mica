@@ -722,6 +722,9 @@ impl<V: Vfs> Evaluator<'_, V> {
             .all(|(op, _)| *op == CompoundOp::UnionAll);
         let ordered = !q.order_by.is_empty() && !exists;
         let streaming = (!ordered && union_all) || (simple && insert.is_some());
+        // A simple query's core applies the window itself: inside its loop when rows arrive in
+        // their final order, after sorting otherwise.
+        let core_window = simple || streaming;
         let core_insert = if streaming { insert } else { None };
         let discard = exists && union_all;
         // OP_OffsetLimit, sqlite3.c:100082-100100: overflow disables the cap.
@@ -740,14 +743,14 @@ impl<V: Vfs> Evaluator<'_, V> {
             CoreOptions {
                 describe,
                 sort: simple && (!exists || describe),
-                window: if streaming { Some(&mut window) } else { None },
+                window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
                 discard,
                 insert: core_insert,
             },
         )?;
         if let Some(e) = result.failure.take() {
-            if !ordered && union_all {
+            if simple || (!ordered && union_all) {
                 result.failure = Some(e);
                 return Ok(result);
             } else {
@@ -908,7 +911,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 result.rows = output.into_iter().map(|o| o.values).collect();
             }
         }
-        if !describe && !streaming {
+        if !describe && !core_window {
             window.apply(&mut result.rows);
         }
         if converted && let Some(compound) = &mut result.compound {
@@ -1145,23 +1148,17 @@ impl<V: Vfs> Evaluator<'_, V> {
         } else {
             group_order
         };
-        let ordered_source = !grouped
+        // sqlite3.c:149655-149660: a scan whose order satisfies ORDER BY needs no sorter, so
+        // the ORDER BY terms are never evaluated and rows go out as the scan reads them.
+        let ordered_scan = !grouped
             && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
-        // A lazily ordered scan delivers rows in their final order, so like SQLite's loop
-        // (OP_DecrJumpZero after each row, sqlite3.c:142864-142871) it ends once LIMIT and
-        // OFFSET are met; later rows are never read or evaluated.
-        let scan_cap = if ordered_source && input.loops.first().is_some_and(|l| l.order.is_some()) {
-            sort_limit
-        } else {
-            None
-        };
-        let emit_directly =
-            insert.is_some() && (keys.is_empty() || ordered_source || ordered_groups);
-        let mut sort_window = if insert.is_some() && !emit_directly {
-            window.take()
-        } else {
-            None
-        };
+        let keys: &[OrderKey] = if ordered_scan { &[] } else { &keys };
+        // Rows in their final order take OFFSET/LIMIT inside the loop: OFFSET rows are skipped
+        // before their result columns are computed (codeOffset, sqlite3.c:142577) and the loop
+        // ends at LIMIT (sqlite3.c:142864-142871). Sorted rows take the window after sorting.
+        let final_order = keys.is_empty() || ordered_groups;
+        let emit_directly = insert.is_some() && final_order;
+        let mut sort_window = if final_order { None } else { window.take() };
         input.schedule(self, predicate.as_ref(), outer)?;
         let input_fields = input.fields.clone();
         let mut cursor = JoinCursor::new(input);
@@ -1177,9 +1174,9 @@ impl<V: Vfs> Evaluator<'_, V> {
             && aggregate_exprs.iter().all(|e| {
                 matches!(&e.kind, ExprKind::Function(f) if !f.distinct && f.order_by.is_empty())
             });
-        let bounded_sort = if cursor.stream_table && !grouped && !ordered_source {
+        let bounded_sort = if cursor.stream_table && !grouped {
             if let Some(capacity) = sort_limit {
-                self.deferred_sort_keys(q, &keys, &projections, &input_fields, outer)?
+                self.deferred_sort_keys(q, keys, &projections, &input_fields, outer)?
                     .map(|keys| (capacity, keys))
             } else {
                 None
@@ -1236,7 +1233,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     if let Some(w) = window.as_deref_mut() {
                         w.take();
                     }
-                    let order_values = self.order_values(&keys, &values, &scopes, Some(&aggs))?;
+                    let order_values = self.order_values(keys, &values, &scopes, Some(&aggs))?;
                     if emit_directly && let Some(target) = insert {
                         self.insert_row(target, values)?;
                     } else {
@@ -1247,9 +1244,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             } else {
-                while !window.as_ref().is_some_and(|w| w.full())
-                    && !scan_cap.is_some_and(|cap| output.len() >= cap)
-                {
+                while !window.as_ref().is_some_and(|w| w.full()) {
                     let Some(row) = cursor.next(self, outer)? else {
                         break;
                     };
@@ -1267,7 +1262,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                         };
                         if sorter.len() >= *capacity
                             && sorter.peek().is_some_and(|worst| {
-                                compare_output(&candidate, &worst.output, &keys) != Ordering::Less
+                                compare_output(&candidate, &worst.output, keys) != Ordering::Less
                             })
                         {
                             continue;
@@ -1295,7 +1290,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                     let order_values = match early_keys {
                         Some(keys) => keys,
-                        None => self.order_values(&keys, &values, &scopes, None)?,
+                        None => self.order_values(keys, &values, &scopes, None)?,
                     };
                     if emit_directly && let Some(target) = insert {
                         self.insert_row(target, values)?;
@@ -1308,7 +1303,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                                 values,
                                 keys: order_values,
                             },
-                            terms: &keys,
+                            terms: keys,
                             sequence,
                         });
                         sequence = sequence.saturating_add(1);
@@ -1340,7 +1335,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 .map(|r| r.output)
                 .collect();
         }
-        sort_outputs(&mut output, &keys);
+        sort_outputs(&mut output, keys);
         if let Some(target) = insert {
             for row in output {
                 if let Some(w) = sort_window.as_deref_mut() {
@@ -1356,9 +1351,13 @@ impl<V: Vfs> Evaluator<'_, V> {
                 ..Relation::default()
             });
         }
+        let mut rows: Vec<_> = output.into_iter().map(|o| o.values).collect();
+        if let Some(w) = sort_window {
+            w.apply(&mut rows);
+        }
         Ok(Relation {
             fields,
-            rows: output.into_iter().map(|o| o.values).collect(),
+            rows,
             failure: None,
             compound: None,
         })
@@ -1461,9 +1460,9 @@ impl<V: Vfs> Evaluator<'_, V> {
             let Some((0, column)) = bind::resolve(names, &scopes)? else {
                 break;
             };
-            nulls_in_order &= !key
+            nulls_in_order &= key
                 .nulls
-                .is_some_and(|n| (n == NullOrder::First) == key.descending);
+                .is_none_or(|n| (n == NullOrder::First) != key.descending);
             columns.push(column);
         }
         let rowid = |c: &usize| table.rowid_alias == Some(*c) || *c == table.columns.len();
@@ -1535,7 +1534,10 @@ impl<V: Vfs> Evaluator<'_, V> {
             }
             if !inserting && self.read_only {
                 if let Some(l) = input.loops.first_mut() {
-                    l.order = Some(ScanOrder::Index { index, reverse });
+                    l.order = Some(ScanOrder::Index {
+                        index: Box::new(index),
+                        reverse,
+                    });
                 }
                 return Ok(true);
             }
@@ -2729,8 +2731,13 @@ struct JoinLoop {
 }
 #[derive(Clone)]
 enum ScanOrder {
-    Rowid { reverse: bool },
-    Index { index: catalog::Index, reverse: bool },
+    Rowid {
+        reverse: bool,
+    },
+    Index {
+        index: Box<catalog::Index>,
+        reverse: bool,
+    },
 }
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];
