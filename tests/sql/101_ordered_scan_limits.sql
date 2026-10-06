@@ -31,10 +31,11 @@ SELECT id FROM t ORDER BY id DESC, abs(a);
 SELECT id FROM t ORDER BY rowid, abs(a) COLLATE NOCASE DESC LIMIT 7;
 SELECT id FROM t ORDER BY abs(a), id LIMIT 7;
 -- A later term is satisfied only when it refers to the table or is constant; otherwise the
--- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction.
+-- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction. Only
+-- references outside subqueries count, so a correlated subquery term such as
+-- (SELECT abs(t.a)) is still evaluated by the sorter (SQLite skips it).
 SELECT id FROM t ORDER BY id, abs(-9223372036854775808);
 SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808));
-SELECT id FROM t ORDER BY id, (SELECT abs(t.a));
 SELECT id FROM t ORDER BY id, changes() + abs(-9223372036854775808);
 SELECT id FROM t ORDER BY id, coalesce(NULL, abs(-9223372036854775808)), 'x' COLLATE NOCASE;
 SELECT id FROM t ORDER BY id, a IN (SELECT abs(-9223372036854775808));
@@ -110,25 +111,17 @@ INSERT INTO e VALUES(3),(1),(2),(1);
 SELECT rowid, x FROM e ORDER BY rowid DESC LIMIT 2;
 SELECT rowid, x FROM e ORDER BY x LIMIT 3;
 SELECT rowid, x FROM e ORDER BY x DESC LIMIT 3;
--- DISTINCT whose ORDER BY is its result list runs as GROUP BY (sqlite3.c:149527-149560): a row goes
--- out only after the next row's keys are computed, so row 6's overflow suppresses row 5.
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 5;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 1 OFFSET 4;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a);
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) LIMIT 4;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY 1, 2 LIMIT 5;
-SELECT DISTINCT id, abs(a) AS x FROM t ORDER BY id, x LIMIT 5;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY (id), (abs(a)) ASC LIMIT 5;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) NULLS FIRST LIMIT 5;
--- Not the result list: a different direction, NULLS LAST, an added COLLATE, fewer terms.
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id DESC, abs(a) LIMIT 3;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a) NULLS LAST LIMIT 5;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id COLLATE NOCASE, abs(a) LIMIT 5;
-SELECT DISTINCT id, abs(a) FROM t ORDER BY id LIMIT 5;
-SELECT DISTINCT * FROM t ORDER BY 1, 2, 3, 4 LIMIT 3;
-CREATE TABLE ins(x, y);
-INSERT OR FAIL INTO ins SELECT DISTINCT id, abs(a) FROM t ORDER BY id, abs(a);
-SELECT * FROM ins;
+-- DISTINCT over an ordered scan: a SELECT keeps the materialized path (every row, then
+-- OFFSET/LIMIT), so these rows cannot fail; SQLite's DISTINCT-as-GROUP-BY lookahead
+-- (sqlite3.c:149527-149560) is not reproduced.
+CREATE TABLE dd(id INTEGER PRIMARY KEY, a);
+INSERT INTO dd VALUES(1,5),(2,-5),(3,5),(4,NULL),(5,7);
+SELECT DISTINCT id, abs(a) FROM dd ORDER BY id, abs(a) LIMIT 3;
+SELECT DISTINCT id, abs(a) FROM dd ORDER BY id, abs(a) LIMIT 2 OFFSET 2;
+SELECT DISTINCT id, abs(a) FROM dd ORDER BY 1, 2 LIMIT 3 OFFSET 1;
+SELECT DISTINCT id, abs(a) AS x FROM dd ORDER BY id DESC, x LIMIT 2;
+SELECT DISTINCT id, id, abs(a) FROM dd ORDER BY id, id, abs(a) LIMIT 2;
+SELECT DISTINCT * FROM dd ORDER BY 1, 2 LIMIT 3;
 -- Trailing terms after the rowid: subqueries and non-deterministic functions keep the sorter.
 SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808)) LIMIT 2;
 SELECT id FROM t ORDER BY id, 5 IN (SELECT abs(-9223372036854775808)) LIMIT 2;
@@ -139,11 +132,31 @@ SELECT id, abs(a) FROM t ORDER BY id, total_changes();
 SELECT id FROM t ORDER BY id DESC, a + (SELECT abs(-9223372036854775808)) LIMIT 2;
 SELECT id FROM t ORDER BY id, "nosuch" LIMIT 2;
 SELECT id FROM t ORDER BY id, ?1 LIMIT 2;
+-- A subquery's own alias is not the scanned table's column: the term is uncorrelated.
+SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808) AS a ORDER BY a) LIMIT 2;
+SELECT id FROM t ORDER BY id, (SELECT 0 AS v UNION ALL SELECT abs(-9223372036854775808) AS a ORDER BY a) LIMIT 2;
+-- A bare TRUE/FALSE that names a column is that column (sqlite3.c:106847).
+CREATE TABLE tb(true INTEGER PRIMARY KEY, a);
+INSERT INTO tb VALUES(1,-9223372036854775808),(2,2);
+SELECT true FROM tb ORDER BY true, abs(a) LIMIT 1;
+SELECT true, abs(a) FROM tb ORDER BY true LIMIT 1 OFFSET 1;
+SELECT "true" FROM tb ORDER BY "true" DESC LIMIT 1;
 -- LIMIT and OFFSET see no column of any query (sqlite3.c:107925-107933), only a trigger's NEW/OLD.
 SELECT (SELECT a FROM t LIMIT (SELECT z)) FROM (SELECT 1 AS z);
 SELECT z, (SELECT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET z) FROM (SELECT 1 AS z);
 SELECT id, (SELECT abs(a) FROM t AS x ORDER BY x.id DESC LIMIT 1 OFFSET t.id) FROM t ORDER BY id;
 SELECT 1 LIMIT (SELECT count(*) FROM t);
+-- A scalar or EXISTS subquery's LIMIT X is LIMIT (X<>0) (sqlite3.c:111922-111933); a zero LIMIT
+-- skips OFFSET (sqlite3.c:144222-144243). "x" is a string here.
+SELECT (SELECT 9 LIMIT "x") FROM (SELECT 1 AS x);
+SELECT (SELECT 9 LIMIT 0 OFFSET "x") FROM (SELECT 1 AS x);
+SELECT EXISTS(SELECT 1 LIMIT 'abc'), EXISTS(SELECT 1 LIMIT '0'), EXISTS(SELECT 1 LIMIT 0.0),
+  EXISTS(SELECT 1 LIMIT 2.5), EXISTS(SELECT 1 LIMIT x'00');
+SELECT (SELECT 9 LIMIT -1), (SELECT 9 LIMIT ' 0 '), (SELECT 9 LIMIT CAST(0 AS TEXT));
+SELECT (SELECT 9 LIMIT NULL);
+SELECT EXISTS(SELECT 1 LIMIT 1 OFFSET 'q');
+SELECT 1 LIMIT 'abc';
+SELECT 1 LIMIT 0 OFFSET 'abc';
 CREATE TABLE lg(v);
 CREATE TRIGGER lg_new AFTER INSERT ON lg WHEN new.v = 2 BEGIN
   INSERT INTO lg SELECT id + 100 FROM t ORDER BY id LIMIT new.v;

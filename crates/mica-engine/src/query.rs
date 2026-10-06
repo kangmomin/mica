@@ -698,14 +698,28 @@ impl<V: Vfs> Evaluator<'_, V> {
                 self.validate_expr(offset, &[], false)?;
             }
             if !describe {
-                let count = integer_limit(self.expr(&limit.count, &[], None)?)?;
-                let offset = limit
-                    .offset
-                    .as_ref()
-                    .map(|e| self.expr(e, &[], None).and_then(integer_limit))
-                    .transpose()?
-                    .unwrap_or(0)
-                    .max(0);
+                let value = self.expr(&limit.count, &[], None)?;
+                // sqlite3CodeSubselect, sqlite3.c:111922-111933: a scalar or EXISTS subquery
+                // (`cap`) runs its LIMIT X as LIMIT (X<>0), the 0 carrying NUMERIC affinity.
+                let value = if cap.is_some() {
+                    nonzero_limit(&value)
+                } else {
+                    value
+                };
+                let count = integer_limit(value)?;
+                // computeLimitRegisters, sqlite3.c:144222-144243: a zero LIMIT ends the query
+                // before OFFSET is evaluated.
+                let offset = if count == 0 {
+                    0
+                } else {
+                    limit
+                        .offset
+                        .as_ref()
+                        .map(|e| self.expr(e, &[], None).and_then(integer_limit))
+                        .transpose()?
+                        .unwrap_or(0)
+                        .max(0)
+                };
                 window.offset = usize::try_from(offset).unwrap_or(usize::MAX);
                 if count >= 0 {
                     let n = usize::try_from(count).unwrap_or(usize::MAX);
@@ -1155,24 +1169,27 @@ impl<V: Vfs> Evaluator<'_, V> {
         // the ORDER BY terms are never evaluated and rows go out as the scan reads them.
         let ordered_scan = !grouped
             && self.ordering_source(q, &keys, &projections, &mut input, outer, insert.is_some())?;
-        // sqlite3.c:149527-149560: DISTINCT whose ORDER BY is its result list (same terms in the
-        // same order, ascending, no NULLS LAST, no added COLLATE) runs as GROUP BY. Over a scan in
-        // that order the group-by loop outputs a row only after computing the next row's keys: an
-        // error in the next row suppresses the row, and LIMIT is reached one row later.
-        let late = ordered_scan
+        // sqlite3.c:149527-149560: a DISTINCT whose ORDER BY equals its result list
+        // (sqlite3ExprListCompare) runs as GROUP BY, which outputs a row only after computing
+        // the next row's keys. A SELECT over an ordered scan that may take that path keeps the
+        // materialized one: every row is evaluated and OFFSET/LIMIT apply afterwards, with no
+        // rows kept before an error. Otherwise DISTINCT streams like any ordered scan.
+        let materialized = ordered_scan
             && q.distinct
-            && keys.len() == fields.len()
-            && keys.iter().zip(order).enumerate().all(|(i, (k, t))| {
-                matches!(k.expr, OrderExpr::Output(j) if j == i)
-                    && !k.descending
-                    && k.nulls != Some(NullOrder::Last)
-                    && std::ptr::eq(strip_collate(&t.expr), strip_parentheses(&t.expr))
-            });
+            && insert.is_none()
+            && distinct_may_group(
+                &keys,
+                order,
+                &projections,
+                fields.len(),
+                &input.fields,
+                outer,
+            )?;
         let keys: &[OrderKey] = if ordered_scan { &[] } else { &keys };
         // Rows in their final order take OFFSET/LIMIT inside the loop: OFFSET rows are skipped
         // before their result columns are computed (codeOffset, sqlite3.c:142577) and the loop
         // ends at LIMIT (sqlite3.c:142864-142871). Sorted rows take the window after sorting.
-        let final_order = keys.is_empty() || ordered_groups;
+        let final_order = (keys.is_empty() || ordered_groups) && !materialized;
         let emit_directly = insert.is_some() && final_order;
         let mut sort_window = if final_order { None } else { window.take() };
         input.schedule(self, predicate.as_ref(), outer)?;
@@ -1260,25 +1277,8 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             } else {
-                let mut pending = None;
                 while !window.as_ref().is_some_and(|w| w.full()) {
                     let Some(row) = cursor.next(self, outer)? else {
-                        // The group-by loop's final output (see `late`).
-                        if let Some(values) = pending.take()
-                            && !window.as_deref_mut().is_some_and(|w| w.skip())
-                        {
-                            if let Some(w) = window.as_deref_mut() {
-                                w.take();
-                            }
-                            if emit_directly && let Some(target) = insert {
-                                self.insert_row(target, values)?;
-                            } else {
-                                output.push(Output {
-                                    values,
-                                    keys: Vec::new(),
-                                });
-                            }
-                        }
                         break;
                     };
                     let scopes = scopes_with(&input.fields, &row, outer);
@@ -1315,14 +1315,6 @@ impl<V: Vfs> Evaluator<'_, V> {
                     {
                         continue;
                     }
-                    let values = if late {
-                        match pending.replace(values) {
-                            Some(previous) => previous,
-                            None => continue,
-                        }
-                    } else {
-                        values
-                    };
                     if q.distinct && window.as_deref_mut().is_some_and(|w| w.skip()) {
                         continue;
                     }
@@ -1359,7 +1351,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             Ok::<(), mica_types::Error>(())
         })();
         if let Err(e) = evaluation {
-            if self.partial_results && self.depth == 1 && keys.is_empty() {
+            if self.partial_results && self.depth == 1 && keys.is_empty() && !materialized {
                 return Ok(Relation {
                     fields,
                     rows: output.into_iter().map(|o| o.values).collect(),
@@ -1503,8 +1495,11 @@ impl<V: Vfs> Evaluator<'_, V> {
         let mut columns = Vec::new();
         let mut nulls_in_order = true;
         for (key, expr) in keys.iter().zip(&exprs) {
-            let ExprKind::Identifier(names) = &strip_collate(expr).kind else {
-                break;
+            // A bare TRUE/FALSE is a column when one has that name (sqlite3.c:106847).
+            let names = match &strip_collate(expr).kind {
+                ExprKind::Identifier(names) => names.as_slice(),
+                ExprKind::BooleanName { name, .. } => std::slice::from_ref(name),
+                _ => break,
             };
             let Some((0, column)) = bind::resolve(names, &scopes)? else {
                 break;
@@ -1524,15 +1519,17 @@ impl<V: Vfs> Evaluator<'_, V> {
             // NULL, whatever its collation or NULLS clause, so a later term is satisfied when it
             // refers to the table (sqlite3WhereExprUsage, subqueries included) or is constant
             // (sqlite3ExprIsConstant); any other term leaves the whole ORDER BY to the sorter.
+            // Only references outside subqueries count: a term whose sole link to the table is
+            // inside a subquery goes to the sorter, which evaluates it as before ordered scans
+            // (SQLite skips it when the subquery is correlated with this table).
             // The scan keeps the rowid term's direction either way (the path's revMask).
             if let Some(l) = input.loops.first_mut() {
                 l.order = Some(ScanOrder::Rowid {
                     reverse: keys[0].descending,
                 });
             }
-            let origins = vec![1; input.fields.len()];
             for expr in &exprs[1..] {
-                if self.expr_dependencies(expr, &scopes, 0, &origins)? == 0
+                if !references_source(expr, &scopes)?
                     && !crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
                 {
                     return Ok(false);
@@ -2633,6 +2630,16 @@ fn expand_aliases(
     }
     bind::rewrite_children(e, |e| expand_aliases(e, fields, projections, input, scopes))
 }
+/// `X<>0` with NUMERIC affinity on the 0 (sqlite3.c:111922-111933): NULL stays NULL, a value
+/// that is numerically zero gives 0, anything else (TEXT and BLOB included) gives 1.
+fn nonzero_limit(v: &Value) -> Value {
+    match convert::apply_affinity(v, Affinity::Numeric) {
+        Value::Null => Value::Null,
+        Value::Integer(n) => Value::Integer(i64::from(n != 0)),
+        Value::Real(r) => Value::Integer(i64::from(r != 0.0)),
+        _ => Value::Integer(1),
+    }
+}
 pub(crate) fn integer_limit(v: Value) -> Result<i64> {
     // OP_MustBeInt/sqlite3VdbeIntegerAffinity, sqlite3.c:94605,82981:
     // NUMERIC affinity narrows integral REALs only strictly inside (-2^63,2^63).
@@ -2797,6 +2804,105 @@ enum ScanOrder {
         index: Box<catalog::Index>,
         reverse: bool,
     },
+}
+/// Whether a DISTINCT's ORDER BY may equal its result list (sqlite3ExprListCompare,
+/// sqlite3.c:114370-114384): as many terms as columns, each ascending without NULLS LAST or an
+/// added COLLATE, and no term certainly different from its column.
+fn distinct_may_group(
+    keys: &[OrderKey],
+    order: &[OrderingTerm],
+    projections: &[Projection],
+    columns: usize,
+    input: &[Field],
+    outer: &[Scope<'_>],
+) -> Result<bool> {
+    if keys.len() != columns {
+        return Ok(false);
+    }
+    let scopes = scopes_with(input, &[], outer);
+    for (i, (key, term)) in keys.iter().zip(order).enumerate() {
+        let projection =
+            |j: usize| projection_expr(projections.get(j).ok_or_else(crate::corrupt)?, input);
+        let resolved = match &key.expr {
+            OrderExpr::Output(j) => projection(*j)?,
+            OrderExpr::Expr(e) => e.clone(),
+        };
+        if key.descending
+            || key.nulls == Some(NullOrder::Last)
+            || !std::ptr::eq(strip_collate(&term.expr), strip_parentheses(&term.expr))
+            || certainly_different(&resolved, &projection(i)?, &scopes)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+/// Whether sqlite3ExprCompare (sqlite3.c:114268-114382) surely finds `a` and `b` different:
+/// either holds a subquery (EP_xIsSelect, 114335), or a bound column meets a different column
+/// or an expression that is not a name. Any other pair may compare equal (a rowid and a column
+/// may be the rowid and its alias, iColumn -1).
+fn certainly_different(a: &Expr, b: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let has_subquery = |e: &Expr| {
+        let mut pending = vec![e];
+        while let Some(e) = pending.pop() {
+            if matches!(
+                &e.kind,
+                ExprKind::Exists(_)
+                    | ExprKind::Subquery(_)
+                    | ExprKind::In {
+                        set: InSet::Select(_) | InSet::Table(_),
+                        ..
+                    }
+            ) {
+                return true;
+            }
+            pending.extend(bind::children(e));
+        }
+        false
+    };
+    if has_subquery(a) || has_subquery(b) {
+        return Ok(true);
+    }
+    enum Term {
+        Column(usize, usize, bool),
+        Name,
+        Other,
+    }
+    let term = |e: &Expr| -> Result<Term> {
+        let names = match &strip_parentheses(e).kind {
+            ExprKind::Identifier(names) => names.as_slice(),
+            ExprKind::BooleanName { name, .. } => std::slice::from_ref(name),
+            _ => return Ok(Term::Other),
+        };
+        Ok(match bind::resolve(names, scopes)? {
+            Some((d, i)) => Term::Column(d, i, scopes[d].fields[i].rowid),
+            None => Term::Name,
+        })
+    };
+    Ok(match (term(a)?, term(b)?) {
+        (Term::Column(d, i, false), Term::Column(e, j, false)) => (d, i) != (e, j),
+        (Term::Column(..), Term::Other) | (Term::Other, Term::Column(..)) => true,
+        _ => false,
+    })
+}
+/// Whether `expr` names a column of the first scope (the scanned table) outside any subquery;
+/// `bind::children` does not descend into subqueries.
+fn references_source(expr: &Expr, scopes: &[Scope<'_>]) -> Result<bool> {
+    let mut pending = vec![expr];
+    while let Some(e) = pending.pop() {
+        let names = match &e.kind {
+            ExprKind::Identifier(names) => names.as_slice(),
+            ExprKind::BooleanName { name, .. } => std::slice::from_ref(name),
+            _ => {
+                pending.extend(bind::children(e));
+                continue;
+            }
+        };
+        if matches!(bind::resolve(names, scopes)?, Some((0, _))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 fn split_conjuncts(expr: &Expr, result: &mut Vec<Expr>) {
     let mut pending = vec![expr];
