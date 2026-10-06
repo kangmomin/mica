@@ -334,8 +334,18 @@ impl Parser<'_> {
             } else {
                 None
             };
-            // SQLite validates nonsensical ON/USING and NATURAL combinations while
-            // preparing; retain them for binder diagnostics rather than losing syntax.
+            if join.is_none()
+                && let Some(constraint) = &constraint
+            {
+                let clause = match constraint {
+                    JoinConstraint::On(_) => "ON",
+                    JoinConstraint::Using(_) => "USING",
+                };
+                let message = format!("a JOIN clause is required before {clause}");
+                self.join_error = Some((self.pos, error(message)));
+            }
+            // SQLite rejects ON/USING on a NATURAL join while preparing (sqlite3ProcessJoin);
+            // retain them for that diagnostic rather than losing syntax.
             items.push(FromItem {
                 source,
                 alias,
@@ -433,5 +443,29 @@ mod tests {
                 natural: true
             })
         );
+    }
+    #[test]
+    fn lone_join_constraint() {
+        // Reported once the parser accepts the token after the term, as SQLite's grammar does.
+        for (sql, message) in [
+            (
+                "SELECT * FROM t ON 1",
+                "a JOIN clause is required before ON",
+            ),
+            (
+                "SELECT * FROM t USING (c) WHERE 1",
+                "a JOIN clause is required before USING",
+            ),
+            (
+                "SELECT * FROM (t ON 1)",
+                "a JOIN clause is required before ON",
+            ),
+            ("SELECT * FROM t ON 1 x", "near \"x\": syntax error"),
+            ("SELECT (SELECT 1 FROM t ON 1;", "near \";\": syntax error"),
+        ] {
+            assert_eq!(parse_one(sql).unwrap_err().message, message, "{sql}");
+        }
+        assert!(parse_one("SELECT * FROM t, u ON 1").is_ok());
+        assert!(parse_one("SELECT * FROM t NATURAL JOIN u ON 1").is_ok());
     }
 }

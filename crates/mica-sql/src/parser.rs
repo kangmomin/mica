@@ -54,6 +54,7 @@ fn parse_internal(
         in_trigger: false,
         schema_loading: schema,
         features: SchemaFeatures::default(),
+        join_error: None,
     };
     while parser.eat(";")? {}
     if parser.peek()?.kind == TokenKind::Eof {
@@ -64,6 +65,7 @@ fn parse_internal(
     let consumed = if terminal.is(";") {
         parser.bump()?.span.end
     } else if terminal.kind == TokenKind::Eof {
+        parser.check_join_error()?;
         terminal.span.end
     } else {
         if !schema
@@ -139,6 +141,8 @@ struct Parser<'a> {
     in_trigger: bool,
     schema_loading: bool,
     features: SchemaFeatures,
+    /// A lone ON/USING and the position of the token after its FROM term (see `check_join_error`).
+    join_error: Option<(usize, Error)>,
 }
 impl Parser<'_> {
     fn schema_extension(&mut self, feature: &str) -> Result<()> {
@@ -170,6 +174,7 @@ impl Parser<'_> {
     }
     fn bump(&mut self) -> Result<Token> {
         let token = self.peek()?;
+        self.check_join_error()?;
         self.pos += 1;
         self.last_end = token.span.end;
         Ok(token)
@@ -178,10 +183,26 @@ impl Parser<'_> {
         let token = self.token(0)?;
         let (found, end) = (token.is(s), token.span.end);
         if found {
+            self.check_join_error()?;
             self.pos += 1;
             self.last_end = end;
         }
         Ok(found)
+    }
+    /// sqlite3SrcListAppendFromTerm (sqlite3.c:125539-125543) rejects ON/USING on the first FROM
+    /// term when SQLite's grammar reduces that term, which happens once the next token is one the
+    /// grammar accepts after it; the error then ends the parse. Any other next token is a syntax
+    /// error first, so the error waits until the parser accepts that token (or the end of input).
+    fn check_join_error(&mut self) -> Result<()> {
+        if self
+            .join_error
+            .as_ref()
+            .is_some_and(|(pos, _)| *pos == self.pos)
+            && let Some((_, error)) = self.join_error.take()
+        {
+            return Err(error);
+        }
+        Ok(())
     }
     fn expect(&mut self, s: &str) -> Result<Token> {
         if self.at(s)? {

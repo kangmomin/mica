@@ -1,0 +1,281 @@
+F+ SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok) rows=1
+     impl: a JOIN clause is required before ON
+F+ SELECT * FROM t ON 1<EOF>
+     o2:   a JOIN clause is required before ON
+     base: (ok) rows=1
+     impl: a JOIN clause is required before ON
+F+ SELECT * FROM nosuch ON 1;
+     o2:   a JOIN clause is required before ON
+     base: no such table: nosuch
+     impl: a JOIN clause is required before ON
+F+ SELECT * FROM t ON 1 ORDER BY nosuch;
+     o2:   a JOIN clause is required before ON
+     base: no such column: nosuch
+     impl: a JOIN clause is required before ON
+F+ SELECT * FROM (SELECT * FROM t ON 1);
+     o2:   a JOIN clause is required before ON
+     base: (ok) rows=1
+     impl: a JOIN clause is required before ON
+F+ CREATE TABLE newt AS SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE TABLE t AS SELECT * FROM t ON 1;
+     o2:   table t already exists
+     base: table t already exists
+     impl: a JOIN clause is required before ON
+F+ CREATE TABLE IF NOT EXISTS t AS SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE TABLE sqlite_x AS SELECT * FROM t ON 1;
+     o2:   object name reserved for internal use: sqlite_x
+     base: object name reserved for internal use: sqlite_x
+     impl: a JOIN clause is required before ON
+F+ CREATE TABLE newt AS SELECT * FROM nosuch ON 1;
+     o2:   a JOIN clause is required before ON
+     base: no such table: nosuch
+     impl: a JOIN clause is required before ON
+F+ CREATE VIEW v AS SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW v AS SELECT ? FROM t ON 1;
+     o2:   parameters are not allowed in views
+     base: parameters are not allowed in views
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW v AS SELECT ? FROM t ON 1<EOF>
+     o2:   parameters are not allowed in views
+     base: parameters are not allowed in views
+     impl: a JOIN clause is required before ON
+F+ CREATE VIEW v AS SELECT ? FROM t ON 1 WHERE 1;
+     o2:   a JOIN clause is required before ON
+     base: parameters are not allowed in views
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW vexists AS SELECT * FROM t ON 1;
+     o2:   view vexists already exists
+     base: view vexists already exists
+     impl: a JOIN clause is required before ON
+F+ CREATE VIEW IF NOT EXISTS vexists AS SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW t AS SELECT * FROM t ON 1;
+     o2:   table t already exists
+     base: table t already exists
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW sqlite_v AS SELECT * FROM t ON 1;
+     o2:   object name reserved for internal use: sqlite_v
+     base: object name reserved for internal use: sqlite_v
+     impl: a JOIN clause is required before ON
+N! CREATE TEMP VIEW main.v AS SELECT * FROM t ON 1;
+     o2:   temporary table name must be unqualified
+     base: temporary table name must be unqualified
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW nosuchdb.v AS SELECT * FROM t ON 1;
+     o2:   unknown database nosuchdb
+     base: unknown database nosuchdb
+     impl: a JOIN clause is required before ON
+F+ CREATE VIEW v(a, b) AS SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+F+ CREATE VIEW v AS SELECT * FROM nosuch ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE VIEW vexists AS SELECT ? FROM t ON 1;
+     o2:   parameters are not allowed in views
+     base: parameters are not allowed in views
+     impl: a JOIN clause is required before ON
+F+ CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t ON 1; END;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+N! CREATE TRIGGER tr AFTER INSERT ON nosuch BEGIN SELECT * FROM t ON 1; END;
+     o2:   no such table: main.nosuch
+     base: no such table: main.nosuch
+     impl: a JOIN clause is required before ON
+N! CREATE TRIGGER tr INSTEAD OF INSERT ON t BEGIN SELECT * FROM t ON 1; END;
+     o2:   cannot create INSTEAD OF trigger on table: t
+     base: cannot create INSTEAD OF trigger on table: t
+     impl: a JOIN clause is required before ON
+-- CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t ON 1<EOF>
+     o2:   a JOIN clause is required before ON
+     base: incomplete input
+     impl: incomplete input
+-- CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t USING (c)<EOF>
+     o2:   a JOIN clause is required before USING
+     base: incomplete input
+     impl: incomplete input
+-- CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t ON 1 <EOF>
+     o2:   a JOIN clause is required before ON
+     base: incomplete input
+     impl: incomplete input
+-- CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t ON 1 -- c<EOF>
+     o2:   a JOIN clause is required before ON
+     base: incomplete input
+     impl: incomplete input
+F+ CREATE TRIGGER tr AFTER INSERT ON t WHEN (SELECT 1 FROM t ON 1) BEGIN SELECT 1; END;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+F+ CREATE TRIGGER tr AFTER INSERT ON nosuch WHEN (SELECT 1 FROM t ON 1) BEGIN SELECT 1; END;
+     o2:   a JOIN clause is required before ON
+     base: no such table: main.nosuch
+     impl: a JOIN clause is required before ON
+-- CREATE TRIGGER tr AFTER INSERT ON nosuch BEGIN SELECT (SELECT 1 FROM t ON 1<EOF>
+     o2:   no such table: main.nosuch
+     base: incomplete input
+     impl: incomplete input
+F+ INSERT INTO t SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+F+ INSERT INTO nosuch SELECT * FROM t ON 1;
+     o2:   a JOIN clause is required before ON
+     base: no such table: nosuch
+     impl: a JOIN clause is required before ON
+F+ DELETE FROM t WHERE c IN (SELECT c FROM t ON 1);
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+F+ DELETE FROM nosuch WHERE c IN (SELECT c FROM t ON 1);
+     o2:   a JOIN clause is required before ON
+     base: no such table: nosuch
+     impl: a JOIN clause is required before ON
+F+ UPDATE t SET c = (SELECT c FROM t ON 1);
+     o2:   a JOIN clause is required before ON
+     base: (ok)
+     impl: a JOIN clause is required before ON
+F+ UPDATE nosuch SET c = (SELECT c FROM t ON 1);
+     o2:   a JOIN clause is required before ON
+     base: no such table: nosuch
+     impl: a JOIN clause is required before ON
+F+ SELECT * FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok) rows=1
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT * FROM t NATURAL JOIN u USING (c);
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok) rows=1
+     impl: a NATURAL join may not have an ON or USING clause
+N! SELECT * FROM t NATURAL JOIN u ON 1, missing;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: a NATURAL join may not have an ON or USING clause
+N! SELECT * FROM t NATURAL JOIN u ON 1 JOIN missing;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: a NATURAL join may not have an ON or USING clause
+   SELECT * FROM missing NATURAL JOIN u ON 1;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: no such table: missing
+   SELECT * FROM t NATURAL JOIN missing ON 1;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: no such table: missing
+N! SELECT 1 FROM t NATURAL JOIN u ON 1 UNION ALL SELECT 1 FROM missing;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: a NATURAL join may not have an ON or USING clause
+-- SELECT 1 FROM missing UNION ALL SELECT 1 FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such table: missing
+     impl: no such table: missing
+F+ SELECT nosuchcol FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such column: nosuchcol
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT * FROM t NATURAL JOIN u ON nosuchcol;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such column: nosuchcol
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT * FROM t NATURAL JOIN u ON 1 WHERE nosuchcol;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such column: nosuchcol
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT * FROM (t NATURAL JOIN u ON 1) AS g;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok) rows=1
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT * FROM t NATURAL JOIN (SELECT * FROM u) AS s ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok) rows=1
+     impl: a NATURAL join may not have an ON or USING clause
+   SELECT * FROM t NATURAL JOIN (SELECT * FROM missing) AS s ON 1;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: no such table: missing
+F+ SELECT * FROM t NATURAL JOIN u ON 1 NATURAL JOIN u AS u2 USING (c);
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok) rows=1
+     impl: a NATURAL join may not have an ON or USING clause
+   SELECT * FROM t JOIN u USING (nosuch) NATURAL JOIN u AS u2 ON 1;
+     o2:   cannot join using column nosuch - column not present in both tables
+     base: cannot join using column nosuch - column not present in both tables
+     impl: cannot join using column nosuch - column not present in both tables
+F+ SELECT * FROM t NATURAL JOIN u ON 1 JOIN u AS u2 USING (nosuch);
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: cannot join using column nosuch - column not present in both tables
+     impl: a NATURAL join may not have an ON or USING clause
+N! SELECT * FROM t NATURAL JOIN u ON 1 JOIN t AS t2 INDEXED BY nosuchidx;
+     o2:   no such index: nosuchidx
+     base: no such index: nosuchidx
+     impl: a NATURAL join may not have an ON or USING clause
+   SELECT * FROM t INDEXED BY nosuchidx NATURAL JOIN u ON 1;
+     o2:   no such index: nosuchidx
+     base: no such index: nosuchidx
+     impl: no such index: nosuchidx
+F+ SELECT * FROM t NATURAL JOIN u ON 1 JOIN (SELECT nosuchcol FROM t) AS s;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such column: nosuchcol
+     impl: a NATURAL join may not have an ON or USING clause
+N! SELECT * FROM t NATURAL JOIN u ON 1 JOIN (SELECT * FROM missing) AS s;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: a NATURAL join may not have an ON or USING clause
+   SELECT (SELECT 1 FROM t NATURAL JOIN u ON 1) FROM missing;
+     o2:   no such table: missing
+     base: no such table: missing
+     impl: no such table: missing
+F+ SELECT (SELECT 1 FROM missing) FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such table: missing
+     impl: a NATURAL join may not have an ON or USING clause
+F+ SELECT 1 FROM t WHERE EXISTS (SELECT 1 FROM t NATURAL JOIN u ON 1) AND nosuchcol;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: no such column: nosuchcol
+     impl: a NATURAL join may not have an ON or USING clause
+F+ INSERT INTO t SELECT * FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok)
+     impl: a NATURAL join may not have an ON or USING clause
+   INSERT INTO nosuch SELECT * FROM t NATURAL JOIN u ON 1;
+     o2:   no such table: nosuch
+     base: no such table: nosuch
+     impl: no such table: nosuch
+F+ UPDATE t SET c = (SELECT 1 FROM t NATURAL JOIN u ON 1);
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok)
+     impl: a NATURAL join may not have an ON or USING clause
+F+ DELETE FROM t WHERE EXISTS (SELECT 1 FROM t NATURAL JOIN u ON 1);
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok)
+     impl: a NATURAL join may not have an ON or USING clause
+   CREATE VIEW v AS SELECT * FROM t NATURAL JOIN u ON 1;
+     o2:   (ok)
+     base: (ok)
+     impl: (ok)
+F+ CREATE TABLE newt AS SELECT * FROM t NATURAL JOIN u ON 1;
+     o2:   a NATURAL join may not have an ON or USING clause
+     base: (ok)
+     impl: a NATURAL join may not have an ON or USING clause
+   CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT * FROM t NATURAL JOIN u ON 1; END;
+     o2:   (ok)
+     base: (ok)
+     impl: (ok)
+new divergences: 17

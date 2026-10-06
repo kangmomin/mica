@@ -1984,6 +1984,10 @@ impl<V: Vfs> Evaluator<'_, V> {
                 }
             };
             let offset = plan.fields.len();
+            // sqlite3ProcessJoin, sqlite3.c:142247-142252: checked pair by pair with USING.
+            if item.join.is_some_and(|j| j.natural) && item.constraint.is_some() {
+                return Err(error("a NATURAL join may not have an ON or USING clause"));
+            }
             let using = if item.join.is_some_and(|j| j.natural) {
                 plan.fields
                     .iter()
