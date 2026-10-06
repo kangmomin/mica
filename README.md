@@ -89,6 +89,10 @@ while later statements continue (the `sqlite3` shell stores the raw bytes), and 
   format glob hex ifnull iif instr length like lower ltrim max min nullif printf quote replace round
   rtrim sign substr substring trim typeof unicode upper zeroblob changes total_changes
   last_insert_rowid` and the aggregates `avg count group_concat max min sum total` (with `DISTINCT`).
+- Date/time: `date time datetime julianday unixepoch strftime timediff`, SQLite 3.45.1 modifiers
+  (including `'localtime'`, `'utc'`, `'subsec'` and `'auto'`), and `CURRENT_DATE`, `CURRENT_TIME`,
+  `CURRENT_TIMESTAMP` (also column `DEFAULT`s). `'now'` shares one successful nonzero clock read per
+  statement.
 - Transactions: autocommit, `BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE]`, `COMMIT`/`END`, `ROLLBACK`, and a
   statement savepoint around every statement, so that a failing statement undoes exactly what SQLite
   undoes.
@@ -98,6 +102,15 @@ while later statements continue (the `sqlite3` shell stores the raw bytes), and 
   converted as SQLite converts them), `journal_mode`, `foreign_keys` and `recursive_triggers`. The
   rollback journal is the only journal mode, so a request for another one returns the unchanged mode —
   SQLite's documented answer when a mode cannot be changed.
+
+Time comes through `Vfs::current_time` (Julian milliseconds) and `Vfs::local_time` (both unavailable by
+default); `MemoryVfs` accepts `with_clock`/`with_local_time` callbacks, and the OS VFS reads the system
+clock. On Linux, unset `TZ` uses `/etc/localtime`, and zone names use `$TZDIR` (default
+`/usr/share/zoneinfo`); TZif files (including leap seconds) and POSIX TZ strings are evaluated directly,
+with UTC fallback for unreadable POSIX names or offsets. TZ/TZif inputs that need glibc's repairs or
+implicit DST rules give `local time unavailable`; zone files are not re-read for an unchanged TZ key.
+Buffered rows share one `'now'`, while SQLite can refresh row-dependent time between steps; injected
+clocks that recover after failed or zero reads can differ from SQLite's constant-expression caching.
 
 **Files**: the SQLite 3 format (page sizes 512–65536, reserved bytes, overflow pages, the freelist, the
 header fields of page 1), written through SQLite's DELETE-journal protocol with FULL-sync ordering. A hot
@@ -125,7 +138,7 @@ databases expose their schema only. A record above SQLite's 1,000,000,000-byte l
 `total_changes`, `last_insert_rowid`, automatic re-preparation after a schema change.
 
 **Not yet** (each gives a clear error): WAL mode, CTEs, window functions, `SAVEPOINT`/`RELEASE` statements,
-`ALTER TABLE`, `ATTACH`, UPSERT and `RETURNING`, `EXPLAIN`, `RIGHT`/`FULL JOIN`, date/time and JSON
+`ALTER TABLE`, `ATTACH`, UPSERT and `RETURNING`, `EXPLAIN`, `RIGHT`/`FULL JOIN`, JSON
 functions, generated columns, `STRICT` and `WITHOUT ROWID` tables, foreign-key enforcement.
 [docs/ROADMAP.md](docs/ROADMAP.md) lists the order in which they come.
 

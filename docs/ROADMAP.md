@@ -19,6 +19,16 @@ scripts and holdout cases are never edited to make a change pass.
 | 8 | Demos | E1–E3 | shell: batch, interactive prompt, SQL arguments, the common options and dot-commands | more dot-commands and `.dump` golden outputs, `.open`, WASM playground, page visualizer checked against `dbstat` | golden outputs; browser demos with no console error |
 | 9 | Documentation | D6 | README, ARCHITECTURE, this file | testing, compatibility (proven scope only), failure model, Korean README | — |
 
+Also implemented: `date time datetime julianday unixepoch strftime timediff`, SQLite 3.45.1 modifiers
+(including `'localtime'`, `'utc'`, `'subsec'` and `'auto'`), and
+`CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP` (also column `DEFAULT`s). Time comes through the
+`Vfs` clock/local-time hooks, supplied by callbacks or the OS clock and Linux `TZ` rules (see the
+[README](../README.md#what-works)). Existing INSERT/UPDATE and CHECK/index evaluation differences remain,
+including evaluating `DEFAULT`s for supplied columns; compound ORDER BY expression matching
+and constant ORDER BY with LIMIT also differ from SQLite (see the [date/time
+cases](../tests/pending/datetime_eval_paths.sql) and [expression identity
+cases](../tests/pending/expression_identity.sql)).
+
 Order: 2 next (it protects everything after it); the crash harness before WAL, so that WAL is developed
 against it; the optimizer after the corpus is clean (it is); performance, demos and documentation last.
 
@@ -81,7 +91,7 @@ against it; the optimizer after the corpus is clean (it is); performance, demos 
 Not part of the gates above; each currently gives a clear error. In the order of their value for real
 applications: `SAVEPOINT`/`RELEASE`/`ROLLBACK TO` statements (the pager already has nested savepoints),
 `ALTER TABLE` (`RENAME`, `ADD COLUMN`, `DROP COLUMN`), CTEs (`WITH`, `WITH RECURSIVE`), UPSERT and
-`RETURNING`, date/time functions and `CURRENT_TIMESTAMP` (needs a clock through the `Vfs`), window
-functions, `RIGHT`/`FULL JOIN`, JSON functions, `ATTACH`, generated columns, `STRICT` and `WITHOUT ROWID`
-tables, foreign-key enforcement, `VACUUM`, `ANALYZE`. Databases written by SQLite that use these features
-already open: the unsupported objects stay in the catalog as opaque entries, and everything else works.
+`RETURNING`, window functions, `RIGHT`/`FULL JOIN`, JSON functions, `ATTACH`, generated columns,
+`STRICT` and `WITHOUT ROWID` tables, foreign-key enforcement, `VACUUM`, `ANALYZE`. Databases written by
+SQLite that use these features already open: the unsupported objects stay in the catalog as opaque
+entries, and everything else works.
