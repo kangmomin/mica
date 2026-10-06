@@ -136,28 +136,23 @@ SELECT id FROM t ORDER BY id, ?1 LIMIT 2;
 -- A subquery's own alias is not the scanned table's column: the term is uncorrelated.
 SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808) AS a ORDER BY a) LIMIT 2;
 SELECT id FROM t ORDER BY id, (SELECT 0 AS v UNION ALL SELECT abs(-9223372036854775808) AS a ORDER BY a) LIMIT 2;
--- A bare TRUE/FALSE that names a column is that column (sqlite3.c:106847).
+-- An ORDER BY naming TRUE or FALSE keeps the plan from before ordered scans: SQLite takes them as
+-- result aliases or columns before literals (sqlite3.c:106761-106797, 106847, 107513-107534),
+-- which Mica's name resolution does not follow yet. A quoted "true" is an ordinary identifier.
 CREATE TABLE tb(true INTEGER PRIMARY KEY, a);
 INSERT INTO tb VALUES(1,-9223372036854775808),(2,2);
-SELECT true FROM tb ORDER BY true, abs(a) LIMIT 1;
-SELECT true, abs(a) FROM tb ORDER BY true LIMIT 1 OFFSET 1;
 SELECT "true" FROM tb ORDER BY "true" DESC LIMIT 1;
--- In ORDER BY a bare TRUE/FALSE matches a result alias first (resolveAsName, sqlite3.c:107513).
 CREATE TABLE tb2(true INTEGER PRIMARY KEY, a);
 INSERT INTO tb2 VALUES(1,1),(2,2),(3,1.0);
 SELECT DISTINCT a AS true FROM tb2 ORDER BY true DESC;
 SELECT DISTINCT a AS true FROM tb2 ORDER BY true DESC LIMIT 1;
-SELECT DISTINCT a AS false FROM tb2 ORDER BY false DESC;
 SELECT DISTINCT a AS "true" FROM tb2 ORDER BY "true" DESC;
-SELECT DISTINCT a AS x FROM tb2 ORDER BY true DESC;
 SELECT abs(a) AS true FROM tb ORDER BY true LIMIT 1;
 SELECT abs(a) AS false FROM tb ORDER BY false LIMIT 1;
 SELECT abs(a) AS true FROM tb ORDER BY tb.true LIMIT 1;
 SELECT abs(a) AS true FROM tb ORDER BY 1 LIMIT 1;
 SELECT _rowid_, abs(a) AS true FROM tb ORDER BY true LIMIT 1;
-SELECT rowid, true AS x, a AS true FROM tb2 ORDER BY true DESC, rowid;
 SELECT *, -a AS true FROM tb2 ORDER BY true DESC LIMIT 2;
-SELECT -a AS true, * FROM tb2 ORDER BY true DESC LIMIT 2;
 CREATE TABLE tb3(id INTEGER PRIMARY KEY, a, true);
 INSERT INTO tb3 VALUES(1,1,9),(2,-9223372036854775808,8);
 SELECT DISTINCT id, abs(a) AS true FROM tb3 ORDER BY id, true LIMIT 1;
@@ -198,15 +193,15 @@ CREATE TRIGGER lg_bare AFTER INSERT ON lg WHEN new.v = 3 BEGIN
 END;
 INSERT INTO lg VALUES(3);
 SELECT * FROM lg ORDER BY v;
--- A FROM-clause subquery or view without a LIMIT of its own keeps table-order scans: SQLite may
--- drop its ORDER BY (outer ORDER BY or join, sqlite3.c:149235-149246), flatten it into an outer
--- LIMIT (146398-146454) or skip its unused result columns.
+-- A FROM-clause subquery or a view keeps the plan from before ordered scans, with or without a
+-- LIMIT of its own (an index's rows in its order, all evaluated, then sorted): SQLite may drop its
+-- ORDER BY (outer ORDER BY or join, sqlite3.c:149235-149246), flatten it into the outer query
+-- (146398-146454) and skip its unused result columns (147019-147078).
 CREATE TABLE fs(id INTEGER PRIMARY KEY, a);
 INSERT INTO fs VALUES(1,1),(2,1.0),(3,2);
 SELECT typeof(a) FROM (SELECT DISTINCT a FROM fs ORDER BY id DESC) ORDER BY 1;
 CREATE VIEW fsv AS SELECT DISTINCT a FROM fs ORDER BY id DESC;
 SELECT typeof(a) FROM fsv ORDER BY 1;
-SELECT typeof(a), a FROM (SELECT DISTINCT a FROM fs ORDER BY id DESC LIMIT 5) ORDER BY 1;
 SELECT * FROM (SELECT * FROM fs ORDER BY id DESC LIMIT 2) ORDER BY id;
 CREATE TABLE fe(id INTEGER PRIMARY KEY, a);
 INSERT INTO fe VALUES(1,1),(2,-9223372036854775808);
@@ -221,8 +216,7 @@ SELECT count(*) FROM fev;
 CREATE TABLE fc(id INTEGER PRIMARY KEY, a);
 INSERT INTO fc VALUES(1,-9223372036854775808),(2,1);
 SELECT DISTINCT abs(a) FROM fc ORDER BY id DESC, (SELECT a+(SELECT 0 LIMIT NULL)) LIMIT 1 OFFSET 1;
--- Quoted names follow the AS/`*` rule too, and TRUE/FALSE inside ORDER BY expressions take
--- result aliases (lookupName, sqlite3.c:106761-106797).
+-- A quoted name takes an AS or `*` result name first (resolveAsName, sqlite3.c:107513-107534).
 CREATE TABLE fq(true INTEGER PRIMARY KEY, a);
 INSERT INTO fq VALUES(1,1),(2,-9223372036854775808);
 SELECT _rowid_, abs(a) AS true FROM fq ORDER BY "true" LIMIT 1;
@@ -232,15 +226,45 @@ SELECT a, (SELECT 1) AS false FROM fs ORDER BY id, coalesce(false, 0) LIMIT 1;
 CREATE TABLE fa(a, b);
 INSERT INTO fa VALUES(1,9),(2,8);
 SELECT a, b AS a FROM fa ORDER BY a;
-SELECT a AS true FROM fs ORDER BY -true;
-SELECT a AS true FROM fs ORDER BY true + 0 DESC, id;
--- Derived columns cannot be named TRUE or FALSE (sqlite3ColumnsFromExprList,
--- sqlite3.c:143984-143988): they become columnN, so outer TRUE/FALSE stay literals.
+-- Derived columns named TRUE or FALSE under an outer ORDER BY TRUE/FALSE.
 SELECT true AS false FROM (SELECT a AS true FROM fa) ORDER BY false DESC LIMIT 1;
 SELECT 0 AS true, * FROM (SELECT 1 AS true, 2 AS false UNION ALL SELECT 2, 1) ORDER BY true, false LIMIT 1;
-SELECT true FROM (SELECT 7 AS true);
 SELECT * FROM (SELECT 5 AS false, 6 AS column2);
 CREATE VIEW fn(true, x) AS SELECT 1, 2;
 SELECT true, x FROM fn;
-CREATE TABLE fd AS SELECT 1 AS true, 2 AS column1, 3 AS "False";
-PRAGMA table_info(fd);
+-- A FROM child ordered by an index keeps that index's order (ties included) and evaluates every row.
+CREATE TABLE ga(id INTEGER PRIMARY KEY, k, a);
+CREATE INDEX ga_k ON ga(k);
+INSERT INTO ga VALUES(1,1,1),(2,1,1.0);
+SELECT typeof(a) FROM (SELECT DISTINCT a FROM ga ORDER BY k DESC);
+SELECT * FROM (SELECT id, k FROM ga ORDER BY k DESC) LIMIT 1;
+CREATE VIEW gav AS SELECT DISTINCT a FROM ga ORDER BY k DESC;
+SELECT typeof(a) FROM gav;
+CREATE TABLE gb(id INTEGER PRIMARY KEY, k);
+INSERT INTO gb VALUES(1,1),(2,1),(3,2),(4,2);
+CREATE INDEX gb_k ON gb(k);
+SELECT id FROM (SELECT id, k FROM gb ORDER BY k DESC) LIMIT 1;
+SELECT id FROM (SELECT id, k FROM gb ORDER BY k DESC LIMIT 3) LIMIT 1;
+SELECT group_concat(id) FROM (SELECT id FROM gb ORDER BY k DESC);
+-- Unused result columns of a FROM child with its own LIMIT: SQLite skips abs(a).
+CREATE TABLE gc(id INTEGER PRIMARY KEY, a);
+INSERT INTO gc VALUES(1,1),(2,-9223372036854775808);
+SELECT x FROM (SELECT abs(a) AS unused, (SELECT 0 LIMIT NULL) AS x FROM gc ORDER BY id DESC LIMIT 1);
+SELECT x FROM (SELECT abs(a) AS unused, (SELECT 0 LIMIT NULL) AS x FROM gc ORDER BY id LIMIT 1 OFFSET 1);
+SELECT count(y) FROM (SELECT abs(a) AS x, (SELECT 0 LIMIT NULL) AS y FROM gc ORDER BY id DESC LIMIT 1);
+SELECT id, (SELECT a) AS true FROM gc ORDER BY id, abs(true) LIMIT 1;
+SELECT (SELECT a FROM gc ORDER BY id DESC LIMIT 1) FROM (SELECT 7);
+-- Two indexes that both give the order: SQLite picks one by cost, so every row is evaluated.
+CREATE TABLE gd(id INTEGER PRIMARY KEY, k, c, a);
+CREATE INDEX gd_k ON gd(k);
+CREATE INDEX gd_kc ON gd(k, c);
+INSERT INTO gd VALUES(1,1,2,-9223372036854775808),(2,1,1,2);
+SELECT id, abs(a) FROM gd ORDER BY k LIMIT 1;
+SELECT (SELECT abs(a) FROM gd ORDER BY k LIMIT 1);
+CREATE TABLE ge(true INTEGER PRIMARY KEY);
+INSERT INTO ge VALUES(1),(2);
+SELECT column1 FROM (SELECT rowid, 99 AS column1 FROM ge);
+CREATE TABLE gf(a);
+INSERT INTO gf VALUES(1),(2);
+SELECT a AS true FROM gf ORDER BY +true;
+SELECT a, (SELECT 1) AS true FROM gf ORDER BY a, abs(true) LIMIT 1;

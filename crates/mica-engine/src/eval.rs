@@ -22,8 +22,6 @@ pub(crate) struct Evaluator<'a, V: Vfs> {
     pub descriptions: Vec<crate::query::QueryDescription>,
     pub read_tables: Vec<(crate::catalog::Schema, u32)>,
     pub view_path: Vec<(String, mica_sql::ast::Span)>,
-    /// Set for the next query when it is a FROM-clause subquery or a view (`source_query`).
-    pub from_source: bool,
 }
 
 pub(crate) struct FunctionEnv {

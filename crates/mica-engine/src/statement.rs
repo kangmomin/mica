@@ -48,7 +48,6 @@ impl<V: Vfs> ConnectionState<V> {
             descriptions: Vec::new(),
             read_tables: Vec::new(),
             view_path: Vec::new(),
-            from_source: false,
         };
         let result = eval.validate_statement(stmt);
         let reads = eval.reads;
@@ -134,7 +133,6 @@ impl<V: Vfs> ConnectionState<V> {
             descriptions: Vec::new(),
             read_tables: Vec::new(),
             view_path: Vec::new(),
-            from_source: false,
         };
         let result = eval
             .autoincrement_begin()
