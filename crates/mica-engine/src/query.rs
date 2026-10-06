@@ -637,7 +637,8 @@ impl<V: Vfs> Evaluator<'_, V> {
     /// A FROM-clause subquery or a view's query. SQLite may drop its ORDER BY
     /// (sqlite3.c:149235-149246), flatten it into the outer query (146398-146454) and skip its
     /// unused result columns (147019-147078), even when it has a LIMIT of its own; Mica does none
-    /// of these yet, so such a query keeps the plan it had before ordered scans.
+    /// of these yet, so such a query, and every query run while it runs (subqueries in any of its
+    /// clauses: SQLite may never evaluate them), keeps the plan it had before ordered scans.
     pub(crate) fn source_query(
         &mut self,
         q: &Select,
@@ -696,8 +697,11 @@ impl<V: Vfs> Evaluator<'_, V> {
             return Ok(cached.relation.clone());
         }
         let previous_tables = describe.then(|| std::mem::take(&mut self.read_tables));
+        let source = matches!(destination, Destination::Source);
         self.depth += 1;
+        self.source_depth += usize::from(source);
         let result = self.query_inner(q, outer, describe, cap, exists, destination);
+        self.source_depth -= usize::from(source);
         self.depth -= 1;
         if describe && let Ok(relation) = &result {
             // sqlite3SelectPrep / SF_Resolved, sqlite3.c:148158-148179:
@@ -732,10 +736,9 @@ impl<V: Vfs> Evaluator<'_, V> {
         exists: bool,
         destination: Destination<'_>,
     ) -> Result<Relation> {
-        let (insert, source) = match destination {
-            Destination::Rows => (None, false),
-            Destination::Source => (None, true),
-            Destination::Insert(target) => (Some(target), false),
+        let insert = match destination {
+            Destination::Rows | Destination::Source => None,
+            Destination::Insert(target) => Some(target),
         };
         // convertCompoundSelectToSubquery, sqlite3.c:147236-147303:
         // ORDER BY is resolved against the compound before this rewrite, but
@@ -828,7 +831,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
                 defer_rows: q.limit.is_some() && cap.is_none(),
-                ordered_scans: !source,
+                ordered_scans: self.source_depth == 0,
                 discard,
                 insert: core_insert,
             },
@@ -1611,8 +1614,30 @@ impl<V: Vfs> Evaluator<'_, V> {
             columns.push(column);
         }
         let rowid = |c: &usize| table.rowid_alias == Some(*c) || *c == table.columns.len();
+        // An index led by the INTEGER PRIMARY KEY column delivers rowid order as well
+        // (wherePathSatisfiesOrderBy, sqlite3.c:165661), and SQLite weighs its scan against the
+        // table scan by cost (whereLoopAddBtree, 164672-164711), which Mica does not model yet
+        // (U2b): unless NOT INDEXED rules it out, such a table keeps the plan from before ordered
+        // scans. A partial index cannot serve a query without a WHERE clause.
+        let rowid_index = !matches!(item.indexed, Some(Indexed::NotIndexed))
+            && table.rowid_alias.is_some_and(|alias| {
+                self.state
+                    .schema(table.schema)
+                    .indexes(&table.name)
+                    .iter()
+                    .any(|index| {
+                        index.predicate.is_none()
+                            && index
+                                .terms
+                                .first()
+                                .and_then(|t| catalog::column_name(&t.expr))
+                                .and_then(|n| table.column_index(n))
+                                == Some(alias)
+                    })
+            });
         if usage == OrderingUse::Scan
             && !matches!(item.indexed, Some(Indexed::By(_)))
+            && !rowid_index
             && columns.first().is_some_and(rowid)
         {
             // wherePathSatisfiesOrderBy, sqlite3.c:165756-165768: the rowid is unique and never
