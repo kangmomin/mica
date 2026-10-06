@@ -192,10 +192,6 @@ struct CoreOptions<'a> {
     sort: bool,
     window: Option<&'a mut RowWindow>,
     sort_limit: Option<usize>,
-    /// SQLite computes a sorted row's ORDER BY keys before its result columns: LIMIT without
-    /// DISTINCT, into fresh registers (not a scalar or EXISTS subquery). selectInnerLoop and
-    /// makeSorterRecord, sqlite3.c:142975-142980, 142417-142419.
-    defer_rows: bool,
     /// Whether a scan may produce the ORDER BY by itself; otherwise the query keeps the plan it
     /// had before ordered scans (see `query_inner` and `ordering_source`).
     ordered_scans: bool,
@@ -222,8 +218,6 @@ enum ScanPlan {
     Unordered,
     /// The scan (or the rows it cached) is in the final order: no sorter.
     Ordered(Option<ScanOrder>),
-    /// The scan follows the leading rowid term, and the sorter orders the rows by every term.
-    Prefix(ScanOrder),
     /// The plan from before ordered scans: an index's rows cached in its order, every row and
     /// ORDER BY term evaluated, a stable sort, then OFFSET/LIMIT.
     Cached,
@@ -722,6 +716,12 @@ impl<V: Vfs> Evaluator<'_, V> {
                 .collect::<Result<Vec<_>>>()?
                 .iter()
                 .any(Option::is_some);
+        let simple = q.compounds.is_empty();
+        let union_all = q
+            .compounds
+            .iter()
+            .all(|(op, _)| *op == CompoundOp::UnionAll);
+        let ordered = !q.order_by.is_empty() && !exists;
         let mut window = RowWindow {
             offset: 0,
             count: cap,
@@ -745,8 +745,12 @@ impl<V: Vfs> Evaluator<'_, V> {
                 };
                 let count = integer_limit(value)?;
                 // computeLimitRegisters, sqlite3.c:144222-144243: a zero LIMIT ends the query
-                // before OFFSET is evaluated.
-                let offset = if count == 0 {
+                // before OFFSET is evaluated. multiSelect runs the arms of a compound with a UNION,
+                // INTERSECT or EXCEPT operator and no ORDER BY before it computes the limit
+                // (144749-144792, 144830-144864); Mica runs no arm for a zero LIMIT
+                // (`window.full()` below), so such a compound evaluates OFFSET as before ordered
+                // scans.
+                let offset = if count == 0 && (simple || union_all || ordered) {
                     0
                 } else {
                     limit
@@ -769,12 +773,6 @@ impl<V: Vfs> Evaluator<'_, V> {
         }
         // LIMIT/implicit scalar LIMIT is consumed before unused result expressions.
         // sqlite3.c:142577 (codeOffset), 142864-142871 (inner-loop LIMIT).
-        let simple = q.compounds.is_empty();
-        let union_all = q
-            .compounds
-            .iter()
-            .all(|(op, _)| *op == CompoundOp::UnionAll);
-        let ordered = !q.order_by.is_empty() && !exists;
         let streaming = (!ordered && union_all) || (simple && insert.is_some());
         // A simple query's core applies the window itself: inside its loop when rows arrive in
         // their final order, after sorting otherwise.
@@ -799,7 +797,6 @@ impl<V: Vfs> Evaluator<'_, V> {
                 sort: simple && (!exists || describe),
                 window: if core_window { Some(&mut window) } else { None },
                 sort_limit,
-                defer_rows: q.limit.is_some() && cap.is_none(),
                 // Ordered scans only for the statement's own SELECT (`depth` 1). SQLite may drop
                 // a nested query's ORDER BY, flatten it or never run it (FROM sources,
                 // sqlite3.c:149235-149246, 146398-146454, 147019-147078; operands that
@@ -833,7 +830,6 @@ impl<V: Vfs> Evaluator<'_, V> {
                         sort: false,
                         window: None,
                         sort_limit: None,
-                        defer_rows: false,
                         ordered_scans: false,
                         discard: false,
                         insert: None,
@@ -866,7 +862,6 @@ impl<V: Vfs> Evaluator<'_, V> {
                     sort: false,
                     window: if streaming { Some(&mut window) } else { None },
                     sort_limit: None,
-                    defer_rows: false,
                     ordered_scans: false,
                     discard,
                     insert: core_insert,
@@ -1007,7 +1002,6 @@ impl<V: Vfs> Evaluator<'_, V> {
             sort,
             mut window,
             sort_limit,
-            defer_rows,
             ordered_scans,
             discard,
             insert,
@@ -1074,7 +1068,6 @@ impl<V: Vfs> Evaluator<'_, V> {
                     sort,
                     window,
                     sort_limit,
-                    defer_rows,
                     ordered_scans,
                     discard,
                     insert,
@@ -1094,7 +1087,6 @@ impl<V: Vfs> Evaluator<'_, V> {
             sort,
             mut window,
             sort_limit,
-            defer_rows,
             ordered_scans,
             discard,
             insert,
@@ -1237,13 +1229,6 @@ impl<V: Vfs> Evaluator<'_, V> {
         let cached = matches!(plan, ScanPlan::Cached);
         let (ordered_scan, order_scan) = match plan {
             ScanPlan::Ordered(order) => (true, order),
-            // A sorter that SQLite feeds keys first (`defer_rows`) meets rows in their scan
-            // order after evaluating each row's ORDER BY terms. Mica evaluates the result columns
-            // first, so a reversed rowid scan would raise a later row's result-column error
-            // before SQLite's key error; such a scan stays in table order, as before ordered
-            // scans.
-            ScanPlan::Prefix(_) if defer_rows && !q.distinct => (false, None),
-            ScanPlan::Prefix(order) => (false, Some(order)),
             ScanPlan::Unordered | ScanPlan::Cached => (false, None),
         };
         if let Some(order) = order_scan
@@ -1573,6 +1558,22 @@ impl<V: Vfs> Evaluator<'_, V> {
         if usage == OrderingUse::Scan && exprs.iter().any(names_boolean) {
             usage = OrderingUse::Legacy;
         }
+        // An ordered scan evaluates rows in SQLite's scan order and stops at LIMIT, where the
+        // previous plan evaluated every row in table order before sorting. Every observable
+        // difference between the two (the first error, which of two equal rows DISTINCT keeps,
+        // the rows evaluated before LIMIT) comes from an evaluation that can fail or that SQLite
+        // skips or evaluates differently (a subquery, a function, a branch SQLite drops, #12).
+        // So the scan is used only when every result column and ORDER BY term is `infallible`;
+        // otherwise the query keeps the previous plan.
+        if usage == OrderingUse::Scan
+            && !(exprs.iter().all(infallible)
+                && projections.iter().all(|p| match p {
+                    Projection::Column(_) => true,
+                    Projection::Expr(e) => infallible(e),
+                }))
+        {
+            usage = OrderingUse::Legacy;
+        }
         // Leading keys that name a column of the table; a later key that does not ends the list.
         let mut columns = Vec::new();
         let mut nulls_in_order = true;
@@ -1617,30 +1618,19 @@ impl<V: Vfs> Evaluator<'_, V> {
         {
             // wherePathSatisfiesOrderBy, sqlite3.c:165756-165768: the rowid is unique and never
             // NULL, whatever its collation or NULLS clause, so a later term is satisfied when it
-            // refers to the table (sqlite3WhereExprUsage, subqueries included) or is constant
-            // (sqlite3ExprIsConstant); any other term leaves the whole ORDER BY to the sorter,
-            // which still reads the rows in the rowid term's direction (the path's revMask).
-            // A term whose only link to the table is inside a subquery is satisfied in SQLite
-            // only if that subquery really is correlated with the table, which Mica's name
-            // resolution cannot always tell (#7): such a term keeps the table-order scan and the
-            // sorter evaluates it, as before ordered scans.
-            let order = ScanOrder::Rowid {
-                reverse: keys[0].descending,
-            };
-            let origins = vec![1; input.fields.len()];
-            let mut plan = ScanPlan::Ordered(Some(order.clone()));
+            // refers to the table (sqlite3WhereExprUsage) or is constant (sqlite3ExprIsConstant).
+            // An `infallible` term of the statement's own SELECT (no outer query) is one or the
+            // other; any other term leaves the ORDER BY to the sorter, as before ordered scans.
             for expr in &exprs[1..] {
-                if references_source(expr, &scopes)?
-                    || crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
+                if !references_source(expr, &scopes)?
+                    && !crate::expr::is_constant(std::slice::from_ref(expr), &scopes)?
                 {
-                    continue;
-                }
-                if self.expr_dependencies(expr, &scopes, 0, &origins)? != 0 {
                     return Ok(ScanPlan::Unordered);
                 }
-                plan = ScanPlan::Prefix(order.clone());
             }
-            return Ok(plan);
+            return Ok(ScanPlan::Ordered(Some(ScanOrder::Rowid {
+                reverse: keys[0].descending,
+            })));
         }
         if columns.len() != keys.len() || !nulls_in_order {
             return Ok(ScanPlan::Unordered);
@@ -2725,6 +2715,49 @@ fn index_term_column(e: &Expr) -> Option<&str> {
         ExprKind::Collate { expr, .. } | ExprKind::Parenthesized(expr) => index_term_column(expr),
         _ => catalog::column_name(e),
     }
+}
+/// Whether evaluating `e` can raise no error and runs no subquery or function, so that the order
+/// in which rows are evaluated cannot show (`ordering_source`): column names, literals,
+/// parameters, and unary, arithmetic, bitwise, comparison, IS, BETWEEN, IN-list, AND/OR, CASE,
+/// CAST and COLLATE operators over them (SQLite turns integer overflow into REAL and a zero
+/// divisor into NULL; Mica's `ops` does the same). Not: function calls, which may fail on a
+/// stored value (`abs(-9223372036854775808)`); `||`, which may exceed the length limit;
+/// LIKE/GLOB/MATCH/REGEXP and the JSON operators; subqueries, row values and RAISE; CURRENT_*
+/// (a clock read); hex literals, whose "hex literal too big" Mica raises when evaluating a
+/// negated one where SQLite raises it before the first row (#13).
+fn infallible(e: &Expr) -> bool {
+    let mut pending = vec![e];
+    while let Some(e) = pending.pop() {
+        let allowed = match &e.kind {
+            ExprKind::Literal(Literal::Number(n)) => !n.starts_with("0x") && !n.starts_with("0X"),
+            ExprKind::Literal(Literal::CurrentTime(_)) => false,
+            ExprKind::Binary { op, .. } => !matches!(
+                op,
+                BinaryOp::Concat | BinaryOp::JsonExtract | BinaryOp::JsonExtractText
+            ),
+            ExprKind::Literal(_)
+            | ExprKind::Identifier(_)
+            | ExprKind::BooleanName { .. }
+            | ExprKind::Parameter(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Collate { .. }
+            | ExprKind::IsNull { .. }
+            | ExprKind::Between { .. }
+            | ExprKind::Case { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::Parenthesized(_)
+            | ExprKind::In {
+                set: InSet::List(_),
+                ..
+            } => true,
+            _ => false,
+        };
+        if !allowed {
+            return false;
+        }
+        pending.extend(bind::children(e));
+    }
+    true
 }
 /// Whether `e` names TRUE or FALSE outside its subqueries.
 fn names_boolean(e: &Expr) -> bool {

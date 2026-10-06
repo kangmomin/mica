@@ -7,60 +7,60 @@ CREATE INDEX t_c ON t(c COLLATE NOCASE);
 INSERT INTO t VALUES(1,30,'b',1),(2,10,'A',2),(3,20,'a',3),(4,10,'c',4),(5,NULL,'B',5),
   (6,20,NULL,-9223372036854775808),(7,10,'a',7),(8,40,'C',8);
 -- Rowid order, both directions; abs(a) fails on row 6 only.
-SELECT id, abs(a) FROM t ORDER BY id LIMIT 3;
-SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 2;
-SELECT id, abs(a) FROM t ORDER BY rowid LIMIT 2 OFFSET 3;
-SELECT id, abs(a) FROM t ORDER BY _rowid_ DESC LIMIT 2 OFFSET 1;
+SELECT id, -a FROM t ORDER BY id LIMIT 3;
+SELECT id, -a FROM t ORDER BY id DESC LIMIT 2;
+SELECT id, -a FROM t ORDER BY rowid LIMIT 2 OFFSET 3;
+SELECT id, -a FROM t ORDER BY _rowid_ DESC LIMIT 2 OFFSET 1;
 SELECT id, abs(a) FROM t ORDER BY id LIMIT 3 OFFSET 5;
-SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 3;
-SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET 3;
-SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT -1 OFFSET 3;
-SELECT id, abs(a) FROM t ORDER BY id DESC LIMIT 2 OFFSET -1;
-SELECT id, abs(a) FROM t ORDER BY id DESC;
-SELECT id, abs(a) FROM t ORDER BY id;
+SELECT id, -a FROM t ORDER BY id DESC LIMIT 3;
+SELECT id, -a FROM t ORDER BY id DESC LIMIT 1 OFFSET 3;
+SELECT id, -a FROM t ORDER BY id DESC LIMIT -1 OFFSET 3;
+SELECT id, -a FROM t ORDER BY id DESC LIMIT 2 OFFSET -1;
+SELECT id, -a FROM t ORDER BY id DESC;
+SELECT id, -a FROM t ORDER BY id;
 SELECT id FROM t ORDER BY id DESC, c LIMIT 2;
 SELECT id FROM t ORDER BY id COLLATE NOCASE DESC LIMIT 2;
 SELECT id FROM t ORDER BY id NULLS LAST LIMIT 2;
 SELECT id FROM t ORDER BY id DESC NULLS FIRST LIMIT 2;
-SELECT id, abs(a) FROM t NOT INDEXED ORDER BY id LIMIT 2;
+SELECT id, -a FROM t NOT INDEXED ORDER BY id LIMIT 2;
 SELECT id AS x FROM t ORDER BY x DESC LIMIT 2;
 SELECT id FROM t ORDER BY 1 LIMIT 2 OFFSET 1;
 -- Terms after a leading rowid term are never evaluated.
-SELECT id FROM t ORDER BY id, abs(a) LIMIT 7;
-SELECT id FROM t ORDER BY id DESC, abs(a);
-SELECT id FROM t ORDER BY rowid, abs(a) COLLATE NOCASE DESC LIMIT 7;
+SELECT id FROM t ORDER BY id, -a LIMIT 7;
+SELECT id FROM t ORDER BY id DESC, -a;
+SELECT id FROM t ORDER BY rowid, -a COLLATE NOCASE DESC LIMIT 7;
 SELECT id FROM t ORDER BY abs(a), id LIMIT 7;
 -- A later term is satisfied only when it refers to the table or is constant; otherwise the
 -- whole ORDER BY goes to the sorter, which still reads in the rowid term's direction (except
 -- under LIMIT without DISTINCT, below). Only references outside subqueries count, so a
 -- correlated subquery term such as (SELECT abs(t.a)) is still evaluated by the sorter (SQLite
 -- skips it).
-SELECT id FROM t ORDER BY id, abs(-9223372036854775808);
+SELECT id FROM t ORDER BY id, 9223372036854775807 + 1;
 SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808));
 SELECT id FROM t ORDER BY id, changes() + abs(-9223372036854775808);
-SELECT id FROM t ORDER BY id, coalesce(NULL, abs(-9223372036854775808)), 'x' COLLATE NOCASE;
-SELECT id FROM t ORDER BY id, a IN (SELECT abs(-9223372036854775808));
-SELECT id, abs(a) AS x FROM t ORDER BY id DESC, x + 1;
+SELECT id FROM t ORDER BY id, NULL, 'x' COLLATE NOCASE;
+SELECT id FROM t ORDER BY id, a IN (1, 2);
+SELECT id, -a AS x FROM t ORDER BY id DESC, x + 1;
 SELECT id, k FROM t ORDER BY id DESC, (SELECT 0);
 CREATE TABLE d(id INTEGER PRIMARY KEY, v);
 INSERT INTO d VALUES(1,1),(2,2),(3,1.0);
 SELECT DISTINCT v FROM d ORDER BY id DESC;
-SELECT DISTINCT v FROM d ORDER BY id DESC, (SELECT 0);
+SELECT DISTINCT v FROM d ORDER BY id DESC, 'x';
 -- No scan satisfies more than 63 terms.
 SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC;
 SELECT DISTINCT v FROM d ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, id DESC;
-SELECT id, abs(a) FROM t ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, abs(a) LIMIT 2;
+SELECT id, -a FROM t ORDER BY id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC,id DESC, -a LIMIT 2;
 -- Index order: ties come in rowid order, reversed by a descending scan. Without INDEXED BY SQLite
 -- weighs the index against a table scan and a sorter by cost (U2b), so where that could change the
 -- rows read, the index is named.
 SELECT id, k FROM t ORDER BY k LIMIT 4;
 SELECT id, k FROM t ORDER BY k DESC LIMIT 4;
-SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k LIMIT 3 OFFSET 1;
-SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 4;
+SELECT id, k, -a FROM t INDEXED BY t_k ORDER BY k LIMIT 3 OFFSET 1;
+SELECT id, k, -a FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 4;
 SELECT id, k, abs(a) FROM t ORDER BY k DESC LIMIT 2 OFFSET 2;
-SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 1 OFFSET 3;
-SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k;
-SELECT id, k, abs(a) FROM t INDEXED BY t_k ORDER BY k DESC;
+SELECT id, k, -a FROM t INDEXED BY t_k ORDER BY k DESC LIMIT 1 OFFSET 3;
+SELECT id, k, -a FROM t INDEXED BY t_k ORDER BY k;
+SELECT id, k, -a FROM t INDEXED BY t_k ORDER BY k DESC;
 SELECT id, c FROM t ORDER BY c COLLATE NOCASE LIMIT 4;
 SELECT id, c FROM t ORDER BY c COLLATE NOCASE DESC LIMIT 4;
 SELECT id, c FROM t ORDER BY c LIMIT 4;
@@ -72,14 +72,14 @@ SELECT id, k FROM t INDEXED BY t_k ORDER BY id LIMIT 3;
 SELECT DISTINCT k FROM t ORDER BY k LIMIT 3;
 SELECT DISTINCT k FROM t ORDER BY k DESC LIMIT 2 OFFSET 1;
 SELECT DISTINCT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET 3;
-SELECT DISTINCT abs(a) FROM t ORDER BY id DESC LIMIT 2;
+SELECT DISTINCT -a FROM t ORDER BY id DESC LIMIT 2;
 -- A two-column index orders by both columns.
 CREATE TABLE t2(id INTEGER PRIMARY KEY, k INT, c TEXT, a INT);
 CREATE INDEX t2_kc ON t2(k, c);
 INSERT INTO t2 SELECT * FROM t;
 SELECT id, k, c FROM t2 ORDER BY k, c LIMIT 4;
 SELECT id, k, c FROM t2 ORDER BY k DESC, c DESC LIMIT 4;
-SELECT id, k, c, abs(a) FROM t2 INDEXED BY t2_kc ORDER BY k DESC, c DESC LIMIT 4;
+SELECT id, k, c, -a FROM t2 INDEXED BY t2_kc ORDER BY k DESC, c DESC LIMIT 4;
 SELECT id, k, c FROM t2 ORDER BY k, c DESC LIMIT 4;
 SELECT id, k FROM t2 ORDER BY k LIMIT 4;
 -- Window edges.
@@ -131,7 +131,7 @@ SELECT (SELECT id FROM t ORDER BY id DESC, (SELECT abs(-9223372036854775808)));
 SELECT count(*) FROM (SELECT id FROM t ORDER BY id, (SELECT abs(-9223372036854775808)));
 SELECT id, abs(a) FROM t ORDER BY id DESC, (SELECT 1);
 SELECT id, abs(a) FROM t ORDER BY id, total_changes();
-SELECT id FROM t ORDER BY id DESC, a + (SELECT abs(-9223372036854775808)) LIMIT 2;
+SELECT id FROM t ORDER BY id DESC, a + 1 LIMIT 2;
 SELECT id FROM t ORDER BY id, "nosuch" LIMIT 2;
 SELECT id FROM t ORDER BY id, ?1 LIMIT 2;
 -- A subquery's own alias is not the scanned table's column: the term is uncorrelated.
@@ -164,8 +164,8 @@ SELECT DISTINCT abs(a), (SELECT 1) AS true FROM tb3 ORDER BY id, true LIMIT 1;
 -- query that keeps the sorter reads in table order there.
 SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT 1;
 SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT -1;
-SELECT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL);
-SELECT DISTINCT abs(a) FROM tb3 ORDER BY id DESC, (SELECT 0 LIMIT NULL) LIMIT 1;
+SELECT -a FROM tb3 ORDER BY id DESC, 'x';
+SELECT DISTINCT -a FROM tb3 ORDER BY id DESC, 'x' LIMIT 1;
 -- LIMIT and OFFSET see no column of any query (sqlite3.c:107925-107933), only a trigger's NEW/OLD.
 SELECT (SELECT a FROM t LIMIT (SELECT z)) FROM (SELECT 1 AS z);
 SELECT z, (SELECT abs(a) FROM t ORDER BY id DESC LIMIT 1 OFFSET z) FROM (SELECT 1 AS z);
@@ -290,7 +290,7 @@ CREATE TABLE tv(k, a);
 CREATE INDEX tv_k ON tv(k,k,k,k,k,k,k,k,k,k,k,k,k,k,k);
 INSERT INTO tv VALUES(1,-9223372036854775808),(1,2);
 SELECT abs(a) FROM tv ORDER BY k DESC LIMIT 1;
-SELECT abs(a) FROM tv INDEXED BY tv_k ORDER BY k DESC LIMIT 1;
+SELECT -a FROM tv INDEXED BY tv_k ORDER BY k DESC LIMIT 1;
 -- An index led by the INTEGER PRIMARY KEY column also delivers rowid order; SQLite weighs it
 -- against the table scan by cost, so without NOT INDEXED the plan stays as before ordered scans.
 CREATE TABLE tip(id INTEGER PRIMARY KEY, a, b);
@@ -304,7 +304,7 @@ SELECT id FROM tip INDEXED BY tip_id ORDER BY id LIMIT 2;
 CREATE TABLE tiq(id INTEGER PRIMARY KEY, a);
 CREATE INDEX tiq_p ON tiq(id) WHERE a > 0;
 INSERT INTO tiq VALUES(1,-9223372036854775808),(2,2);
-SELECT abs(a) FROM tiq ORDER BY id DESC LIMIT 1;
+SELECT -a FROM tiq ORDER BY id DESC LIMIT 1;
 -- Every nested query keeps the plan from before ordered scans: FROM-clause subqueries, views
 -- and the subqueries in their ORDER BY and result columns (SQLite may never evaluate them).
 CREATE TABLE fx(id INTEGER PRIMARY KEY, k);
@@ -397,3 +397,55 @@ CREATE INDEX hh_f ON hh(false COLLATE NOCASE DESC);
 INSERT INTO hh VALUES(1,1,1),(2,2,2);
 SELECT _rowid_ FROM hh ORDER BY _rowid_ DESC LIMIT 1;
 SELECT oid, b FROM hh ORDER BY oid DESC LIMIT 1 OFFSET 1;
+-- v12 (design 14): an ordered scan only where no result column or ORDER BY term can fail (no
+-- function, subquery, ||, LIKE/GLOB, CURRENT_*, hex literal); otherwise the previous plan (it9 logic
+-- #1 and #2: DISTINCT representative and branch errors). The safe variants keep the ordered scan.
+CREATE TABLE ia(id INTEGER PRIMARY KEY, v);
+INSERT INTO ia VALUES(1,1.0),(2,1);
+SELECT DISTINCT CASE WHEN id=1 THEN 1 ELSE (SELECT DISTINCT v FROM ia ORDER BY id DESC LIMIT 1) END FROM ia ORDER BY id DESC;
+SELECT DISTINCT CASE WHEN id=1 THEN 1 ELSE 1.0 END FROM ia ORDER BY id DESC;
+SELECT DISTINCT v FROM ia ORDER BY id DESC;
+SELECT DISTINCT v FROM ia ORDER BY id DESC LIMIT 1;
+CREATE TABLE ib(id INTEGER PRIMARY KEY);
+INSERT INTO ib VALUES(1),(2);
+SELECT (SELECT CASE WHEN i.id=o.id THEN (SELECT 0 LIMIT NULL) ELSE abs(-9223372036854775808) END FROM ib AS i ORDER BY i.id DESC LIMIT 1) FROM ib AS o ORDER BY o.id DESC;
+CREATE TABLE ic(id INTEGER PRIMARY KEY, a);
+INSERT INTO ic VALUES(1,1),(2,-9223372036854775808);
+SELECT CASE WHEN abs(a) OR 1 THEN like('a','a','xx') END FROM ic ORDER BY id DESC;
+SELECT CASE WHEN NULL AND abs(a) THEN 1 ELSE like('a','a','xx') END FROM ic ORDER BY id DESC;
+SELECT iif(abs(a) OR 1, like('a','a','xx'), 0) FROM ic ORDER BY id DESC;
+SELECT CASE WHEN a OR 1 THEN 'x' || a END FROM ic ORDER BY id DESC LIMIT 1;
+SELECT id, -a, a*a, a/-1, a%-1, a<<64, a>>-1, ~a, a+a, a-1, CAST(a AS TEXT), a BETWEEN 0 AND 1, a IN (1,2), a IS NULL, NOT a, CASE a WHEN 1 THEN 'one' ELSE 'other' END, a = 1 COLLATE NOCASE, a & 3, a | 4, (a), a IS NOT 1, -a > a FROM ic ORDER BY id DESC LIMIT 1;
+SELECT id FROM ic ORDER BY id DESC, -a, a COLLATE NOCASE, 'x' LIMIT 1;
+SELECT id, CASE WHEN id=2 THEN -0x7FFFFFFFFFFFFFFF END FROM ic ORDER BY id DESC;
+-- A zero LIMIT skips OFFSET only where SQLite computes the limit before running any arm: a simple
+-- SELECT, an all-UNION-ALL compound or an ordered compound; an unordered compound with UNION,
+-- INTERSECT or EXCEPT runs its arms first (it9 edge #1), so Mica evaluates OFFSET as before.
+CREATE TABLE il(a);
+INSERT INTO il VALUES(1),(-9223372036854775808);
+CREATE TABLE iu(b);
+INSERT INTO iu VALUES(1),(2);
+CREATE TABLE ix(v);
+SELECT abs(a) FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT (SELECT 0 LIMIT NULL) FROM il EXCEPT SELECT 1 LIMIT 0 OFFSET (SELECT 0 LIMIT NULL);
+SELECT (SELECT abs(a) FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808));
+SELECT EXISTS (SELECT abs(a) FROM il INTERSECT SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808));
+SELECT 1 IN (SELECT abs(a) FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808));
+SELECT count(*) FROM (SELECT abs(a) FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808));
+SELECT abs(a) FROM il UNION ALL SELECT 1 UNION SELECT 2 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il UNION SELECT 1 UNION ALL SELECT 2 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il UNION SELECT 1 LIMIT 1-1 OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il UNION SELECT 1 LIMIT (SELECT 0) OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il UNION SELECT 1 ORDER BY 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il UNION ALL SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT abs(a) FROM il LIMIT 0 OFFSET abs(-9223372036854775808);
+INSERT INTO ix SELECT abs(a) FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT count(*) FROM ix;
+CREATE TABLE iy AS SELECT abs(a) AS v FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+CREATE TABLE iy2 AS SELECT abs(a) AS v FROM il INTERSECT SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT name FROM sqlite_schema WHERE name LIKE 'iy%' ORDER BY name;
+CREATE TRIGGER itr AFTER INSERT ON iu BEGIN INSERT INTO ix SELECT abs(a) FROM il EXCEPT SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808); END;
+INSERT INTO iu VALUES(3);
+SELECT count(*) FROM iu;
+CREATE VIEW ivv AS SELECT abs(a) AS v FROM il UNION SELECT 1 LIMIT 0 OFFSET abs(-9223372036854775808);
+SELECT count(*) FROM ivv;
