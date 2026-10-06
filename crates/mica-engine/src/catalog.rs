@@ -340,7 +340,9 @@ fn schema_expression(expr: &Expr, table: &Table, context: &str) -> Result<()> {
     // 107253,107439): resolve columns and restricted expressions during init;
     // function/collation availability is deferred until program compilation.
     let mut fields = crate::query::table_fields(table, None);
-    if context != "CHECK constraints" {
+    // lookupName, sqlite3.c:106728-106737: the rowid names resolve in CHECK constraints and
+    // partial-index WHERE clauses, not in index expressions or generated columns.
+    if context != "CHECK constraints" && context != "partial index WHERE clauses" {
         fields.truncate(table.columns.len());
     }
     let scopes = [crate::query::Scope {

@@ -396,9 +396,15 @@ impl<V: Vfs> Evaluator<'_, V> {
                     fields: &fields,
                     values: &[],
                 }];
+                // lookupName, sqlite3.c:106728-106737: the rowid names resolve in a partial-index
+                // WHERE clause (NC_PartIdx) but not in an index expression (NC_IdxExpr).
+                let term_scopes = [Scope {
+                    fields: fields.get(..t.columns.len()).ok_or_else(crate::corrupt)?,
+                    values: &[],
+                }];
                 for term in &c.columns {
                     self.validate_stored_expr(&term.expr, "index expressions", true)?;
-                    self.validate_expr(&term.expr, &scopes, false)?;
+                    self.validate_expr(&term.expr, &term_scopes, false)?;
                 }
                 if let Some(e) = &c.where_clause {
                     self.validate_stored_expr(e, "partial index WHERE clauses", true)?;
