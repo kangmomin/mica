@@ -9,7 +9,9 @@ mod tzif;
 use mica_types::{Error, Result, ResultCode, datetime::LocalTime};
 use posix::Posix;
 use std::{
+    ffi::{OsStr, OsString},
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -26,21 +28,12 @@ pub(crate) fn local_time(seconds: i64) -> Result<LocalTime> {
     // cache key. Tests pass values directly rather than mutate the environment.
     let tz = std::env::var_os("TZ");
     let dir = std::env::var_os("TZDIR");
-    let tz = tz
-        .as_ref()
-        .map(|s| s.to_str().ok_or_else(unavailable))
-        .transpose()?;
-    let dir = dir
-        .as_ref()
-        .map(|s| s.to_str().ok_or_else(unavailable))
-        .transpose()?;
     CACHE
         .lock()
         .map_err(|_| unavailable())?
-        .local_time(tz, dir, seconds)
+        .local_time(tz.as_deref(), dir.as_deref(), seconds)
 }
 
-#[derive(Clone)]
 enum Zone {
     Posix(Posix),
     File(Tzif),
@@ -77,7 +70,7 @@ fn identity(metadata: &fs::Metadata) -> Option<FileIdentity> {
     }
 }
 struct Entry {
-    key: String,
+    key: OsString,
     zone: Option<Zone>,
     identity: Option<FileIdentity>,
 }
@@ -88,18 +81,30 @@ struct TzCache {
 impl TzCache {
     fn local_time(
         &mut self,
-        tz: Option<&str>,
-        dir: Option<&str>,
+        tz: Option<&OsStr>,
+        dir: Option<&OsStr>,
         seconds: i64,
     ) -> Result<LocalTime> {
         let original = match tz {
-            None => "/etc/localtime",
-            Some("") => "Universal",
+            None => OsStr::new("/etc/localtime"),
+            Some(s) if s.is_empty() => OsStr::new("Universal"),
             Some(s) => s,
         };
-        let key = original.strip_prefix(':').unwrap_or(original);
+        // Unix TZ values and filenames are bytes, not necessarily UTF-8. Strip
+        // only the optional ASCII colon; preserve every remaining byte in the key.
+        #[cfg(unix)]
+        let key = {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = original.as_bytes();
+            OsStr::from_bytes(bytes.strip_prefix(b":").unwrap_or(bytes))
+        };
+        #[cfg(not(unix))]
+        let key = {
+            let text = original.to_str().ok_or_else(unavailable)?;
+            OsStr::new(text.strip_prefix(':').unwrap_or(text))
+        };
         if self.entry.as_ref().is_none_or(|e| e.key != key) {
-            let entry = self.resolve(key, dir);
+            let entry = Self::resolve(key, dir, self.entry.take());
             self.entry = Some(entry);
         }
         self.entry
@@ -108,7 +113,7 @@ impl TzCache {
             .and_then(|z| z.local_time(seconds))
             .ok_or_else(unavailable)
     }
-    fn resolve(&self, key: &str, dir: Option<&str>) -> Entry {
+    fn resolve(key: &OsStr, dir: Option<&OsStr>, previous: Option<Entry>) -> Entry {
         let mut entry = Entry {
             key: key.to_owned(),
             zone: None,
@@ -118,12 +123,12 @@ impl TzCache {
             entry.zone = Some(Zone::Posix(Posix::utc()));
             return entry;
         }
-        let path = if key.starts_with('/') {
+        let path = if key.as_encoded_bytes().starts_with(b"/") {
             PathBuf::from(key)
         } else {
             Path::new(
                 dir.filter(|s| !s.is_empty())
-                    .unwrap_or("/usr/share/zoneinfo"),
+                    .unwrap_or(OsStr::new("/usr/share/zoneinfo")),
             )
             .join(key)
         };
@@ -134,29 +139,47 @@ impl TzCache {
             // Only the previous file is reusable, and only after the key changes.
             // Nanoseconds, length and path spelling are not part of the identity.
             if id.is_some()
-                && let Some(old) = &self.entry
+                && let Some(old) = &previous
                 && old.identity == id
             {
-                entry.zone = old.zone.clone();
+                // Move the decoded tables; cloning a large TZif can exhaust the
+                // address space even when the original file fits comfortably.
+                entry.zone = previous.and_then(|old| old.zone);
                 entry.identity = id;
                 return entry;
             }
-            if let Ok(bytes) = fs::read(&path)
-                && bytes.starts_with(b"TZif")
-            {
-                entry.zone = Tzif::parse(&bytes).map(Zone::File);
-                // A malformed TZif is unsupported, not a retained file interpretation.
-                if entry.zone.is_some() {
-                    entry.identity = id;
+            drop(previous);
+            match read_zone(&path, &metadata) {
+                Ok(bytes) if bytes.starts_with(b"TZif") => {
+                    entry.zone = Tzif::parse(&bytes).map(Zone::File);
+                    // A malformed TZif is unsupported, not a retained file interpretation.
+                    if entry.zone.is_some() {
+                        entry.identity = id;
+                    }
+                    return entry;
                 }
-                return entry;
+                // Allocation failure must not silently become a UTC fallback.
+                Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return entry,
+                _ => {}
             }
         }
-        entry.zone = Posix::parse(key.as_bytes())
-            .or_else(|| Posix::unreadable_name_or_offset(key.as_bytes()).then(Posix::utc))
+        entry.zone = Posix::parse(key.as_encoded_bytes())
+            .or_else(|| Posix::unreadable_name_or_offset(key.as_encoded_bytes()).then(Posix::utc))
             .map(Zone::Posix);
         entry
     }
+}
+
+fn read_zone(path: &Path, metadata: &fs::Metadata) -> io::Result<Vec<u8>> {
+    let mut file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    let size = usize::try_from(metadata.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    // Read::read_to_end also uses fallible reservation if the file grows.
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn leap_year(y: i32) -> bool {

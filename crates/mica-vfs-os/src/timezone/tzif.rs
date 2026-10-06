@@ -5,14 +5,15 @@
 use super::{civil, posix::Posix};
 use mica_types::datetime::LocalTime;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct LocalType {
     offset: i32,
     dst: bool,
 }
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Tzif {
-    transitions: Vec<(i64, usize)>,
+    transitions: Vec<i64>,
+    transition_types: Vec<u8>,
     types: Vec<LocalType>,
     leaps: Vec<(i64, i32)>,
     footer: Option<Posix>,
@@ -44,6 +45,9 @@ impl Tzif {
         let mut r = Reader { bytes, pos: 0 };
         let (version, mut zone) = Self::block(&mut r, false)?;
         if version != 0 {
+            // The first block has been validated; only the 64-bit block is used.
+            // Release its decoded tables before allocating the second block.
+            drop(zone);
             let (second_version, second) = Self::block(&mut r, true)?;
             if second_version != version {
                 return None;
@@ -98,7 +102,8 @@ impl Tzif {
             .checked_add(std_count)?
             .checked_add(ut_count)?;
         r.bytes.get(r.pos..r.pos.checked_add(length)?)?;
-        let mut transitions = Vec::with_capacity(time_count);
+        let mut transitions = Vec::new();
+        transitions.try_reserve_exact(time_count).ok()?;
         let mut previous = None;
         for _ in 0..time_count {
             let t = r.time(wide)?;
@@ -106,17 +111,21 @@ impl Tzif {
                 return None;
             }
             previous = Some(t);
-            transitions.push((t, 0));
+            transitions.push(t);
         }
-        for transition in &mut transitions {
-            let idx = usize::from(*r.take(1)?.first()?);
-            if idx >= type_count {
+        let indices = r.take(time_count)?;
+        let mut transition_types = Vec::new();
+        transition_types.try_reserve_exact(time_count).ok()?;
+        for &idx in indices {
+            if usize::from(idx) >= type_count {
                 return None;
             }
-            transition.1 = idx;
+            transition_types.push(idx);
         }
-        let mut types = Vec::with_capacity(type_count);
-        let mut abbreviations = Vec::with_capacity(type_count);
+        let mut types = Vec::new();
+        types.try_reserve_exact(type_count).ok()?;
+        let mut abbreviations = Vec::new();
+        abbreviations.try_reserve_exact(type_count).ok()?;
         for _ in 0..type_count {
             let offset = r.int()?;
             let dst = *r.take(1)?.first()?;
@@ -136,7 +145,8 @@ impl Tzif {
                 return None;
             }
         }
-        let mut leaps: Vec<(i64, i32)> = Vec::with_capacity(leap_count);
+        let mut leaps: Vec<(i64, i32)> = Vec::new();
+        leaps.try_reserve_exact(leap_count).ok()?;
         for i in 0..leap_count {
             let t = r.time(wide)?;
             let correction = r.int()?;
@@ -166,6 +176,7 @@ impl Tzif {
             version,
             Self {
                 transitions,
+                transition_types,
                 types,
                 leaps,
                 footer: None,
@@ -173,7 +184,7 @@ impl Tzif {
         ))
     }
     pub(super) fn local_time(&self, t: i64) -> Option<LocalTime> {
-        let n = self.transitions.partition_point(|&(time, _)| time <= t);
+        let n = self.transitions.partition_point(|&time| time <= t);
         let offset = if n == 0 {
             self.types
                 .iter()
@@ -181,12 +192,14 @@ impl Tzif {
                 .or_else(|| self.types.first())?
                 .offset
         } else if n == self.transitions.len()
-            && t >= self.transitions.last()?.0
+            && t >= *self.transitions.last()?
             && self.footer.is_some()
         {
             self.footer.as_ref()?.offset(t)?
         } else {
-            self.types.get(self.transitions.get(n - 1)?.1)?.offset
+            self.types
+                .get(usize::from(*self.transition_types.get(n - 1)?))?
+                .offset
         };
         let n = self.leaps.partition_point(|&(time, _)| time <= t);
         let (correction, hit) = if n == 0 {

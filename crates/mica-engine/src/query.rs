@@ -885,7 +885,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             }
         }
         if !simple && (!exists || describe) {
-            let order = compound_order(&q.order_by, &arms);
+            let order = compound_order(self, &q.order_by, &arms, outer)?;
             let fields = if converted {
                 result
                     .compound
@@ -1888,7 +1888,7 @@ impl<V: Vfs> Evaluator<'_, V> {
             };
             if output.is_none() {
                 output = projections.iter().position(|p| match p {
-                    Projection::Expr(x) => expr_equivalent(x, e),
+                    Projection::Expr(x) => clauses_equivalent_in_scope(x, e, scopes),
                     _ => false,
                 });
             }
@@ -2394,16 +2394,248 @@ fn grouping_orders_result(
 }
 
 fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
+    expr_equivalent_with(a, b, expr_equivalent)
+}
+
+fn has_function_clauses(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Function(f) if f.filter.is_some() || !f.order_by.is_empty())
+        || bind::children(e).into_iter().any(has_function_clauses)
+}
+
+fn clauses_equivalent_in_scope(a: &Expr, b: &Expr, scopes: &[Scope<'_>]) -> bool {
+    fn resolve_clauses(e: &mut Expr, scopes: &[Scope<'_>]) -> Result<()> {
+        bind::rewrite_children(e, |child| resolve_clauses(child, scopes))?;
+        if let ExprKind::Function(f) = &mut e.kind {
+            if let Some(filter) = &mut f.filter {
+                **filter = group_expression(filter, scopes)?;
+            }
+            for term in &mut f.order_by {
+                term.expr = group_expression(&term.expr, scopes)?;
+            }
+        }
+        Ok(())
+    }
+    if !has_function_clauses(a) && !has_function_clauses(b) {
+        return expr_equivalent(a, b);
+    }
+    // sqlite3ExprCompare compares resolved column identities, so x and t.x
+    // in the same clause must match without conflating t.x with another table.
+    let (mut a, mut b) = (a.clone(), b.clone());
+    resolve_clauses(&mut a, scopes).is_ok()
+        && resolve_clauses(&mut b, scopes).is_ok()
+        && expr_equivalent(&a, &b)
+}
+
+fn clause_not_operand(e: &Expr) -> Option<std::borrow::Cow<'_, Expr>> {
+    if let ExprKind::Unary {
+        op: UnaryOp::Not,
+        expr,
+    } = &e.kind
+    {
+        return Some(std::borrow::Cow::Borrowed(expr));
+    }
+    if matches!(
+        &e.kind,
+        ExprKind::Between { negated: true, .. }
+            | ExprKind::In { negated: true, .. }
+            | ExprKind::Pattern { negated: true, .. }
+    ) {
+        let mut positive = e.clone();
+        if let ExprKind::Between { negated, .. }
+        | ExprKind::In { negated, .. }
+        | ExprKind::Pattern { negated, .. } = &mut positive.kind
+        {
+            *negated = false;
+        }
+        return Some(std::borrow::Cow::Owned(positive));
+    }
+    None
+}
+
+// FILTER and aggregate ORDER BY can contain any scalar expression. Their
+// comparison must descend through these nodes instead of comparing source spans
+// in the AST's derived equality (sqlite3ExprCompare, sqlite3.c:114240-114350).
+// Keep this additional comparison scoped to function clauses.
+fn function_clause_equivalent(a: &Expr, b: &Expr) -> bool {
+    let (a, b) = (strip_parentheses(a), strip_parentheses(b));
+    // NOT IN/BETWEEN/LIKE are TK_NOT around the positive expression in O2's
+    // parser (sqlite3.c:175383-175485), whereas Mica stores a negated flag.
+    match (clause_not_operand(a), clause_not_operand(b)) {
+        (Some(a), Some(b)) => return function_clause_equivalent(&a, &b),
+        (None, None) => {}
+        _ => return false,
+    }
+    let optional = |a: &Option<Box<Expr>>, b: &Option<Box<Expr>>| match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => function_clause_equivalent(a, b),
+        _ => false,
+    };
+    let list = |a: &[Expr], b: &[Expr]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(a, b)| function_clause_equivalent(a, b))
+    };
+    match (&a.kind, &b.kind) {
+        (ExprKind::Literal(Literal::Number(_)), ExprKind::Literal(Literal::Number(_))) => {
+            // EP_IntValue stores nonnegative i32 literals by value (109260-109290).
+            a.kind == b.kind || result_position(a).is_some_and(|n| Some(n) == result_position(b))
+        }
+        (
+            ExprKind::BooleanName { name: a, value: av },
+            ExprKind::BooleanName { name: b, value: bv },
+            // Unresolved TRUE/FALSE keep case-sensitive tokens in O2's expression
+            // comparison, unlike resolved identifiers (sqlite3.c:114324-114331).
+        ) => av == bv && a.value == b.value,
+        (
+            ExprKind::IsNull {
+                expr: a,
+                negated: an,
+            },
+            ExprKind::IsNull {
+                expr: b,
+                negated: bn,
+            },
+        ) => an == bn && function_clause_equivalent(a, b),
+        (
+            ExprKind::Between {
+                expr: a,
+                low: al,
+                high: ah,
+                negated: an,
+            },
+            ExprKind::Between {
+                expr: b,
+                low: bl,
+                high: bh,
+                negated: bn,
+            },
+        ) => {
+            an == bn
+                && function_clause_equivalent(a, b)
+                && function_clause_equivalent(al, bl)
+                && function_clause_equivalent(ah, bh)
+        }
+        (
+            ExprKind::In {
+                expr: a,
+                set: InSet::List(al),
+                negated: an,
+            },
+            ExprKind::In {
+                expr: b,
+                set: InSet::List(bl),
+                negated: bn,
+            },
+        ) => an == bn && function_clause_equivalent(a, b) && list(al, bl),
+        (
+            ExprKind::Pattern {
+                op: ao,
+                expr: a,
+                pattern: ap,
+                escape: ae,
+                negated: an,
+            },
+            ExprKind::Pattern {
+                op: bo,
+                expr: b,
+                pattern: bp,
+                escape: be,
+                negated: bn,
+            },
+        ) => {
+            ao == bo
+                && an == bn
+                && function_clause_equivalent(a, b)
+                && function_clause_equivalent(ap, bp)
+                && optional(ae, be)
+        }
+        (
+            ExprKind::Pattern {
+                op,
+                expr,
+                pattern,
+                escape,
+                ..
+            },
+            ExprKind::Function(f),
+        )
+        | (
+            ExprKind::Function(f),
+            ExprKind::Pattern {
+                op,
+                expr,
+                pattern,
+                escape,
+                ..
+            },
+        ) => {
+            // Infix patterns are ordinary function calls in SQLite's expression
+            // tree, with the pattern before the value (sqlite3.c:175370-175389).
+            let name = match op {
+                PatternOp::Like => "like",
+                PatternOp::Glob => "glob",
+                PatternOp::Match => "match",
+                PatternOp::Regexp => "regexp",
+            };
+            same(&f.name.value, name)
+                && !f.distinct
+                && f.filter.is_none()
+                && f.order_by.is_empty()
+                && f.args.len() == 2 + usize::from(escape.is_some())
+                && [
+                    Some(pattern.as_ref()),
+                    Some(expr.as_ref()),
+                    escape.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .zip(&f.args)
+                .all(|(a, b)| function_clause_equivalent(a, b))
+        }
+        (
+            ExprKind::Case {
+                operand: a,
+                branches: ab,
+                else_expr: ae,
+            },
+            ExprKind::Case {
+                operand: b,
+                branches: bb,
+                else_expr: be,
+            },
+        ) => {
+            optional(a, b)
+                && optional(ae, be)
+                && ab.len() == bb.len()
+                && ab.iter().zip(bb).all(|((aw, at), (bw, bt))| {
+                    function_clause_equivalent(aw, bw) && function_clause_equivalent(at, bt)
+                })
+        }
+        (ExprKind::Row(a), ExprKind::Row(b)) => list(a, b),
+        // SELECT-bearing trees and RAISE never compare equal in SQLite.
+        (
+            ExprKind::In { .. }
+            | ExprKind::Subquery(_)
+            | ExprKind::Exists(_)
+            | ExprKind::Raise { .. },
+            _,
+        ) => false,
+        _ => expr_equivalent_with(a, b, function_clause_equivalent),
+    }
+}
+
+fn expr_equivalent_with(a: &Expr, b: &Expr, equivalent: fn(&Expr, &Expr) -> bool) -> bool {
     // Source spans identify occurrences, not expression identity.
     match (&a.kind, &b.kind) {
         (ExprKind::Identifier(a), ExprKind::Identifier(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(&a.value, &b.value))
         }
         (ExprKind::Literal(a), ExprKind::Literal(b)) => a == b,
-        (ExprKind::Parenthesized(a), _) => expr_equivalent(a, b),
-        (_, ExprKind::Parenthesized(b)) => expr_equivalent(a, b),
+        (ExprKind::Parenthesized(a), _) => equivalent(a, b),
+        (_, ExprKind::Parenthesized(b)) => equivalent(a, b),
         (ExprKind::Unary { op: a, expr: ae }, ExprKind::Unary { op: b, expr: be }) => {
-            a == b && expr_equivalent(ae, be)
+            a == b && equivalent(ae, be)
         }
         (
             ExprKind::Cast {
@@ -2414,7 +2646,7 @@ fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
                 expr: be,
                 type_name: b,
             },
-        ) => a.as_ref().map(|t| &t.name) == b.as_ref().map(|t| &t.name) && expr_equivalent(ae, be),
+        ) => a.as_ref().map(|t| &t.name) == b.as_ref().map(|t| &t.name) && equivalent(ae, be),
         (
             ExprKind::Collate {
                 expr: ae,
@@ -2424,7 +2656,7 @@ fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
                 expr: be,
                 collation: b,
             },
-        ) => same(&a.value, &b.value) && expr_equivalent(ae, be),
+        ) => same(&a.value, &b.value) && equivalent(ae, be),
         (ExprKind::Function(a), ExprKind::Function(b)) => {
             same(&a.name.value, &b.name.value)
                 && a.distinct == b.distinct
@@ -2434,7 +2666,30 @@ fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
                 && a.args
                     .iter()
                     .zip(&b.args)
-                    .all(|(a, b)| expr_equivalent(a, b))
+                    .all(|(a, b)| equivalent(a, b))
+                // sqlite3ExprCompare / sqlite3WindowCompare compare FILTER and
+                // aggregate ordering too (sqlite3.c:114310-114343,169179-169181).
+                && match (&a.filter, &b.filter) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => function_clause_equivalent(a, b),
+                    _ => false,
+                }
+                && a.order_by.len() == b.order_by.len()
+                && a.order_by.iter().zip(&b.order_by).all(|(a, b)| {
+                    let descending = |term: &OrderingTerm| term.order == Some(SortOrder::Desc);
+                    let nulls = |term: &OrderingTerm| {
+                        term.nulls.unwrap_or(if descending(term) {
+                            NullOrder::Last
+                        } else {
+                            NullOrder::First
+                        })
+                    };
+                    // SQLite compares effective sort flags, not spelling:
+                    // omitted ASC/NULLS FIRST is equivalent (110455,114370).
+                    descending(a) == descending(b)
+                        && nulls(a) == nulls(b)
+                        && function_clause_equivalent(&a.expr, &b.expr)
+                })
         }
         (
             ExprKind::Binary {
@@ -2447,7 +2702,7 @@ fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
                 left: bl,
                 right: br,
             },
-        ) => a == b && expr_equivalent(al, bl) && expr_equivalent(ar, br),
+        ) => a == b && equivalent(al, bl) && equivalent(ar, br),
         _ => a == b,
     }
 }
@@ -2599,7 +2854,12 @@ fn ordinal(n: usize) -> String {
     format!("{n}{suffix}")
 }
 
-fn compound_order(terms: &[OrderingTerm], arms: &[(&SelectCore, Vec<Field>)]) -> Vec<OrderingTerm> {
+fn compound_order<V: Vfs>(
+    eval: &mut Evaluator<'_, V>,
+    terms: &[OrderingTerm],
+    arms: &[(&SelectCore, Vec<Field>)],
+    outer: &[Scope<'_>],
+) -> Result<Vec<OrderingTerm>> {
     let mut result = terms.to_vec();
     for term in &mut result {
         let expr = strip_collate(&term.expr);
@@ -2620,6 +2880,14 @@ fn compound_order(terms: &[OrderingTerm], arms: &[(&SelectCore, Vec<Field>)]) ->
                 position = q.columns.iter().position(
                     |c| matches!(c,ResultColumn::Expr {expr:e,..} if expr_equivalent(e,expr)),
                 );
+                if position.is_none() && has_function_clauses(expr) {
+                    let input = eval.join_plan(&q.from, outer)?.fields;
+                    let scopes = scopes_with(&input, &[], outer);
+                    position = q.columns.iter().position(|c| {
+                        matches!(c, ResultColumn::Expr { expr: e, .. }
+                            if clauses_equivalent_in_scope(e, expr, &scopes))
+                    });
+                }
             }
             if position.is_some() {
                 break;
@@ -2629,7 +2897,7 @@ fn compound_order(terms: &[OrderingTerm], arms: &[(&SelectCore, Vec<Field>)]) ->
             order_position(&mut term.expr, i + 1);
         }
     }
-    result
+    Ok(result)
 }
 
 fn subquery_columns(arms: &[(&SelectCore, Vec<Field>)]) -> Vec<Field> {

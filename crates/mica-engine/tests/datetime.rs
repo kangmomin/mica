@@ -223,3 +223,155 @@ fn current_keywords_share_clock_and_arity_is_checked_before_folding() {
         vec![vec![Value::Integer(0)]]
     );
 }
+
+#[test]
+fn extreme_clock_character_extraction_matches_o2() {
+    // O2 command: target/cr1-validation/clock-fixed-o2 <tick> <sql below>.
+    // The harness uses the pinned libsqlite3.a with xCurrentTimeInt64 returning
+    // tick; sqlite3.c:25129-25131,25206-25332. Every case reads the clock once.
+    for (tick, time, date, datetime, explicit_now) in [
+        (
+            464_269_060_799_999,
+            "23:59:59",
+            "9999-12-31",
+            "9999-12-31 23:59:59",
+            true,
+        ),
+        (
+            464_269_060_800_000,
+            "00:00:00",
+            "0000-00-00",
+            "0000-00-00 00:00:00",
+            false,
+        ),
+        (
+            i64::MAX - 43_200_001,
+            "07:12:55",
+            "0000-00-00",
+            "0000-00-00 00:00:00",
+            false,
+        ),
+        (
+            i64::MAX - 43_200_000,
+            "07:12:55",
+            "0000-00-00",
+            "0000-00-00 00:00:00",
+            false,
+        ),
+        (
+            i64::MAX - 43_199_999,
+            "0):/.:++",
+            "0000-00-00",
+            "0000-00-00 00:00:00",
+            false,
+        ),
+        (
+            i64::MAX,
+            "/':/.:++",
+            "0000-00-00",
+            "0000-00-00 00:00:00",
+            false,
+        ),
+    ] {
+        let reads = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&reads);
+        let db = Connection::open_in_memory_with(MemoryVfs::new().with_clock(move || {
+            counter.set(counter.get() + 1);
+            Ok(tick)
+        }))
+        .unwrap();
+        let result = rows(&db, "SELECT time(),CURRENT_TIME,time('now'),date(),CURRENT_DATE,date('now'),datetime(),CURRENT_TIMESTAMP,datetime('now');").unwrap();
+        let expected = [time, date, datetime]
+            .into_iter()
+            .flat_map(|s| {
+                [
+                    Value::text(s),
+                    Value::text(s),
+                    if explicit_now {
+                        Value::text(s)
+                    } else {
+                        Value::Null
+                    },
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(result, vec![expected], "clock {tick}");
+        assert_eq!(reads.get(), 1, "clock {tick}");
+    }
+}
+
+#[test]
+fn nested_subqueries_defaults_and_triggers_share_statement_time() {
+    // O2 command: TZ=UTC target/cr1-validation/clock-replay-o2, using
+    // scratch/cr1/clock-o2.c linked to the pinned libsqlite3.a. "clock 0"
+    // followed by exec/prep/step for this SQL gives four 2000-01-01 dates
+    // and two 2000-01-01 00:00:00 timestamps with reads=1.
+    let reads = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&reads);
+    let db = Connection::open_in_memory_with(MemoryVfs::new().with_clock(move || {
+        let n = counter.get();
+        counter.set(n + 1);
+        Ok(211_813_444_800_000 + n * 86_400_000)
+    }))
+    .unwrap();
+    rows(&db, "CREATE TABLE t(x,ts DEFAULT CURRENT_TIMESTAMP); CREATE TABLE audit(x); CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO audit VALUES((SELECT date('now'))); END;").unwrap();
+    let (mut insert, _) = db
+        .prepare(
+            "INSERT INTO t(x) SELECT date('now') UNION ALL SELECT (SELECT (SELECT date('now')));",
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(reads.get(), 0);
+    assert_eq!(insert.step().unwrap(), Step::Done);
+    assert_eq!(reads.get(), 1);
+    assert_eq!(
+        rows(&db, "SELECT x,ts FROM t").unwrap(),
+        vec![
+            vec![
+                Value::text("2000-01-01"),
+                Value::text("2000-01-01 00:00:00")
+            ];
+            2
+        ]
+    );
+    assert_eq!(
+        rows(&db, "SELECT x FROM audit").unwrap(),
+        vec![vec![Value::text("2000-01-01")]; 2]
+    );
+    assert_eq!(reads.get(), 1);
+}
+
+#[test]
+fn interleaved_prepared_statements_keep_independent_time() {
+    // O2 command: clock-replay-o2, "clock 0", prep slots 0/1 with this SQL,
+    // then step 0, step 1, step 0, reset 0, step 0. The rows are Jan 1,
+    // Jan 2, Jan 1, Jan 3; reads are 0 at prepare, then 1,2,2,3.
+    let reads = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&reads);
+    let db = Connection::open_in_memory_with(MemoryVfs::new().with_clock(move || {
+        let n = counter.get();
+        counter.set(n + 1);
+        Ok(211_813_444_800_000 + n * 86_400_000)
+    }))
+    .unwrap();
+    let (mut a, _) = db
+        .prepare("SELECT date('now') FROM (SELECT 1 UNION ALL SELECT 2)")
+        .unwrap()
+        .unwrap();
+    let (mut b, _) = db.prepare("SELECT date('now')").unwrap().unwrap();
+    assert_eq!(reads.get(), 0);
+    assert_eq!(a.step().unwrap(), Step::Row);
+    assert_eq!(reads.get(), 1);
+    assert_eq!(a.column(0).unwrap().to_owned(), Value::text("2000-01-01"));
+    assert_eq!(b.step().unwrap(), Step::Row);
+    assert_eq!(reads.get(), 2);
+    assert_eq!(b.column(0).unwrap().to_owned(), Value::text("2000-01-02"));
+    assert_eq!(a.step().unwrap(), Step::Row);
+    assert_eq!(reads.get(), 2);
+    assert_eq!(a.column(0).unwrap().to_owned(), Value::text("2000-01-01"));
+    a.reset();
+    assert_eq!(a.step().unwrap(), Step::Row);
+    assert_eq!(reads.get(), 3);
+    assert_eq!(a.column(0).unwrap().to_owned(), Value::text("2000-01-03"));
+    assert_eq!(b.column(0).unwrap().to_owned(), Value::text("2000-01-02"));
+}
