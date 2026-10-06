@@ -4,6 +4,7 @@
 //! and O2 observations for every version, not only v4.
 use super::{civil, posix::Posix};
 use mica_types::datetime::LocalTime;
+use std::io::{self, Read};
 
 #[derive(Debug)]
 struct LocalType {
@@ -18,74 +19,90 @@ pub(super) struct Tzif {
     leaps: Vec<(i64, i32)>,
     footer: Option<Posix>,
 }
-struct Reader<'a> {
-    bytes: &'a [u8],
+// Fixed stack storage keeps discarded blocks and newline-delimited footers
+// bounded to 4 KiB of input at a time, including arbitrarily long POSIX names.
+struct Reader<R> {
+    input: R,
+    bytes: [u8; 4096],
     pos: usize,
+    len: usize,
+    failed: bool,
 }
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
-        let out = self.bytes.get(self.pos..end)?;
-        self.pos = end;
+impl<R: Read> Reader<R> {
+    fn new(input: R) -> Self {
+        Self {
+            input,
+            bytes: [0; 4096],
+            pos: 0,
+            len: 0,
+            failed: false,
+        }
+    }
+    fn byte(&mut self) -> Option<u8> {
+        if self.failed {
+            return None;
+        }
+        while self.pos == self.len {
+            match self.input.read(&mut self.bytes) {
+                Ok(0) => return None,
+                Ok(n) => {
+                    self.pos = 0;
+                    self.len = n;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    self.failed = true;
+                    return None;
+                }
+            }
+        }
+        let byte = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(byte)
+    }
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let mut out = [0; N];
+        for byte in &mut out {
+            *byte = self.byte()?;
+        }
         Some(out)
     }
+    fn at_end(&mut self) -> bool {
+        self.byte().is_none() && !self.failed
+    }
     fn int(&mut self) -> Option<i32> {
-        Some(i32::from_be_bytes(self.take(4)?.try_into().ok()?))
+        Some(i32::from_be_bytes(self.take()?))
     }
     fn time(&mut self, wide: bool) -> Option<i64> {
         if wide {
-            Some(i64::from_be_bytes(self.take(8)?.try_into().ok()?))
+            Some(i64::from_be_bytes(self.take()?))
         } else {
             self.int().map(i64::from)
         }
     }
 }
-impl Tzif {
-    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
-        let mut r = Reader { bytes, pos: 0 };
-        let (version, mut zone) = Self::block(&mut r, false)?;
-        if version != 0 {
-            // The first block has been validated; only the 64-bit block is used.
-            // Release its decoded tables before allocating the second block.
-            drop(zone);
-            let (second_version, second) = Self::block(&mut r, true)?;
-            if second_version != version {
-                return None;
-            }
-            zone = second;
-            let footer = r.bytes.get(r.pos..)?;
-            let inner = footer.strip_prefix(b"\n")?.strip_suffix(b"\n")?;
-            if !inner.is_empty() {
-                zone.footer = Some(Posix::parse(inner)?);
-            }
-        } else if r.pos != bytes.len() {
+struct Header {
+    version: u8,
+    counts: [usize; 6],
+}
+impl Header {
+    fn parse(bytes: &[u8; 44]) -> Option<Self> {
+        let mut r = Reader::new(bytes.as_slice());
+        if &r.take::<4>()? != b"TZif" {
             return None;
         }
-        Some(zone)
-    }
-    fn block(r: &mut Reader<'_>, wide: bool) -> Option<(u8, Self)> {
-        if r.take(4)? != b"TZif" {
-            return None;
-        }
-        let version = *r.take(1)?.first()?;
+        let version = r.byte()?;
         if !matches!(version, 0 | b'2' | b'3' | b'4') {
             return None;
         }
-        if r.take(15)?.iter().any(|&b| b != 0) {
+        if r.take::<15>()?.iter().any(|&b| b != 0) {
             return None;
         }
         let mut counts = [0_usize; 6];
         for count in &mut counts {
             *count = usize::try_from(r.int()?).ok()?;
         }
-        let [
-            ut_count,
-            std_count,
-            leap_count,
-            time_count,
-            type_count,
-            char_count,
-        ] = counts;
+        let [ut_count, std_count, _, _, type_count, char_count] = counts;
         if !(1..=256).contains(&type_count)
             || char_count == 0
             || (ut_count != 0 && ut_count != type_count)
@@ -93,17 +110,99 @@ impl Tzif {
         {
             return None;
         }
+        Some(Self { version, counts })
+    }
+    fn length(&self, wide: bool) -> Option<usize> {
+        let [
+            ut_count,
+            std_count,
+            leap_count,
+            time_count,
+            type_count,
+            char_count,
+        ] = self.counts;
         let time_size: usize = if wide { 8 } else { 4 };
-        let length = time_count
+        time_count
             .checked_mul(time_size + 1)?
             .checked_add(type_count.checked_mul(6)?)?
             .checked_add(char_count)?
             .checked_add(leap_count.checked_mul(time_size + 4)?)?
             .checked_add(std_count)?
-            .checked_add(ut_count)?;
-        r.bytes.get(r.pos..r.pos.checked_add(length)?)?;
+            .checked_add(ut_count)
+    }
+}
+impl Tzif {
+    #[cfg(test)]
+    pub(super) fn parse(mut bytes: &[u8]) -> Option<Self> {
+        let mut header = [0; 44];
+        bytes.read_exact(&mut header).ok()?;
+        Self::read(&mut bytes, &header)
+    }
+    pub(super) fn read(input: &mut impl Read, bytes: &[u8; 44]) -> Option<Self> {
+        let mut header = Header::parse(bytes)?;
+        let wide = header.version != 0;
+        if wide {
+            // Validate the discarded v1 block with the very same checks, but
+            // without allocating either its raw data or its decoded tables.
+            let mut first = Reader::new(input.by_ref().take(header.length(false)? as u64));
+            Self::block(&mut first, &header, false, false)?;
+            let mut second = [0; 44];
+            input.read_exact(&mut second).ok()?;
+            let next = Header::parse(&second)?;
+            if next.version != header.version {
+                return None;
+            }
+            header = next;
+        }
+        // The retained block is bounded by the validated header, never file
+        // length. All variable-sized allocations remain fallible.
+        let length = header.length(wide)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).ok()?;
+        input
+            .by_ref()
+            .take(length as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() != length {
+            return None;
+        }
+        let mut zone = Self::block(&mut Reader::new(bytes.as_slice()), &header, wide, true)?;
+        drop(bytes);
+        let mut tail = Reader::new(input);
+        if wide {
+            if tail.byte()? != b'\n' {
+                return None;
+            }
+            let mut closed = false;
+            let mut footer = std::iter::from_fn(|| tail.byte())
+                .take_while(|&c| {
+                    closed = c == b'\n';
+                    !closed
+                })
+                .peekable();
+            if footer.peek().is_some() {
+                zone.footer = Some(Posix::parse_iter(footer)?);
+            }
+            if !closed {
+                return None;
+            }
+        }
+        tail.at_end().then_some(zone)
+    }
+    fn block(r: &mut Reader<impl Read>, header: &Header, wide: bool, retain: bool) -> Option<Self> {
+        let [
+            ut_count,
+            std_count,
+            leap_count,
+            time_count,
+            type_count,
+            char_count,
+        ] = header.counts;
         let mut transitions = Vec::new();
-        transitions.try_reserve_exact(time_count).ok()?;
+        if retain {
+            transitions.try_reserve_exact(time_count).ok()?;
+        }
         let mut previous = None;
         for _ in 0..time_count {
             let t = r.time(wide)?;
@@ -111,46 +210,63 @@ impl Tzif {
                 return None;
             }
             previous = Some(t);
-            transitions.push(t);
+            if retain {
+                transitions.push(t);
+            }
         }
-        let indices = r.take(time_count)?;
         let mut transition_types = Vec::new();
-        transition_types.try_reserve_exact(time_count).ok()?;
-        for &idx in indices {
+        if retain {
+            transition_types.try_reserve_exact(time_count).ok()?;
+        }
+        for _ in 0..time_count {
+            let idx = r.byte()?;
             if usize::from(idx) >= type_count {
                 return None;
             }
-            transition_types.push(idx);
+            if retain {
+                transition_types.push(idx);
+            }
         }
         let mut types = Vec::new();
-        types.try_reserve_exact(type_count).ok()?;
-        let mut abbreviations = Vec::new();
-        abbreviations.try_reserve_exact(type_count).ok()?;
+        if retain {
+            types.try_reserve_exact(type_count).ok()?;
+        }
+        let mut last_abbreviation = 0;
         for _ in 0..type_count {
             let offset = r.int()?;
-            let dst = *r.take(1)?.first()?;
-            let index = usize::from(*r.take(1)?.first()?);
+            let dst = r.byte()?;
+            let index = usize::from(r.byte()?);
             if offset == i32::MIN || dst > 1 || index >= char_count {
                 return None;
             }
-            types.push(LocalType {
-                offset,
-                dst: dst != 0,
-            });
-            abbreviations.push(index);
+            if retain {
+                types.push(LocalType {
+                    offset,
+                    dst: dst != 0,
+                });
+            }
+            last_abbreviation = last_abbreviation.max(index);
         }
-        let chars = r.take(char_count)?;
-        for idx in abbreviations {
-            if !chars.get(idx..)?.contains(&0) {
-                return None;
+        // Every referenced suffix contains a NUL iff the last NUL is at or
+        // after the greatest referenced index. No character-table copy needed.
+        let mut last_nul = None;
+        for i in 0..char_count {
+            if r.byte()? == 0 {
+                last_nul = Some(i);
             }
         }
+        if last_nul.is_none_or(|i| i < last_abbreviation) {
+            return None;
+        }
         let mut leaps: Vec<(i64, i32)> = Vec::new();
-        leaps.try_reserve_exact(leap_count).ok()?;
+        if retain {
+            leaps.try_reserve_exact(leap_count).ok()?;
+        }
+        let mut previous = None;
         for i in 0..leap_count {
             let t = r.time(wide)?;
             let correction = r.int()?;
-            if let Some(&(last_t, last_c)) = leaps.last() {
+            if let Some((last_t, last_c)) = previous {
                 let elapsed = t.checked_sub(last_t)?;
                 let change = i64::from(correction) - i64::from(last_c);
                 let expiration = change == 0 && i + 1 == leap_count;
@@ -160,28 +276,31 @@ impl Tzif {
             } else if t < 0 {
                 return None;
             }
-            leaps.push((t, correction));
+            previous = Some((t, correction));
+            if retain {
+                leaps.push((t, correction));
+            }
         }
-        let std_flags = r.take(std_count)?;
-        let ut_flags = r.take(ut_count)?;
-        if std_flags.iter().chain(ut_flags).any(|&f| f > 1) {
-            return None;
-        }
-        for (i, &ut) in ut_flags.iter().enumerate() {
-            if ut == 1 && std_flags.get(i).copied().unwrap_or(0) != 1 {
+        let mut std_flags = [0; 256];
+        for flag in std_flags.iter_mut().take(std_count) {
+            *flag = r.byte()?;
+            if *flag > 1 {
                 return None;
             }
         }
-        Some((
-            version,
-            Self {
-                transitions,
-                transition_types,
-                types,
-                leaps,
-                footer: None,
-            },
-        ))
+        for i in 0..ut_count {
+            let ut = r.byte()?;
+            if ut > 1 || (ut == 1 && std_flags.get(i).copied().unwrap_or(0) != 1) {
+                return None;
+            }
+        }
+        Some(Self {
+            transitions,
+            transition_types,
+            types,
+            leaps,
+            footer: None,
+        })
     }
     pub(super) fn local_time(&self, t: i64) -> Option<LocalTime> {
         let n = self.transitions.partition_point(|&time| time <= t);

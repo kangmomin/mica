@@ -2,6 +2,7 @@
 //! https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap08.html
 //! Parsing/transition arithmetic is independent of host libc implementations.
 use super::{civil, days_from_civil, leap_year};
+use std::iter::Peekable;
 
 #[derive(Clone, Debug)]
 pub(super) struct Posix {
@@ -20,14 +21,13 @@ enum Day {
     MonthWeek(i32, i32, i32),
 }
 
-struct Parser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+struct Parser<I: Iterator<Item = u8>> {
+    bytes: Peekable<I>,
 }
-impl Parser<'_> {
+impl<I: Iterator<Item = u8>> Parser<I> {
     fn take(&mut self, c: u8) -> bool {
-        if self.bytes.get(self.pos) == Some(&c) {
-            self.pos += 1;
+        if self.bytes.peek() == Some(&c) {
+            self.bytes.next();
             true
         } else {
             false
@@ -35,25 +35,27 @@ impl Parser<'_> {
     }
     fn name(&mut self) -> Option<()> {
         let quoted = self.take(b'<');
-        let start = self.pos;
-        while self.bytes.get(self.pos).is_some_and(|c| {
+        let mut length = 0_usize;
+        while self.bytes.peek().is_some_and(|c| {
             c.is_ascii_alphabetic() || (quoted && (c.is_ascii_digit() || matches!(c, b'+' | b'-')))
         }) {
-            self.pos += 1;
+            self.bytes.next();
+            length = (length + 1).min(3);
         }
-        if self.pos - start < 3 || (quoted && !self.take(b'>')) {
+        if length < 3 || (quoted && !self.take(b'>')) {
             return None;
         }
         Some(())
     }
     fn number(&mut self, min_digits: usize, max_digits: usize, max: i32) -> Option<i32> {
-        let start = self.pos;
+        let mut digits = 0_usize;
         let mut n = 0_i32;
-        while let Some(c) = self.bytes.get(self.pos).filter(|c| c.is_ascii_digit()) {
+        while let Some(c) = self.bytes.peek().filter(|c| c.is_ascii_digit()) {
             n = n.checked_mul(10)?.checked_add(i32::from(*c - b'0'))?;
-            self.pos += 1;
+            self.bytes.next();
+            digits = digits.saturating_add(1);
         }
-        ((min_digits..=max_digits).contains(&(self.pos - start)) && n <= max).then_some(n)
+        ((min_digits..=max_digits).contains(&digits) && n <= max).then_some(n)
     }
     fn clock(&mut self, transition: bool) -> Option<i32> {
         let sign = if self.take(b'-') {
@@ -115,17 +117,24 @@ impl Posix {
         }
     }
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
-        let mut p = Parser { bytes, pos: 0 };
+        Self::parse_iter(bytes.iter().copied())
+    }
+    // TZif footers use the same grammar without retaining names or arbitrarily
+    // long rule-number leading zeroes. No footer-length restriction is needed.
+    pub(super) fn parse_iter(bytes: impl Iterator<Item = u8>) -> Option<Self> {
+        let mut p = Parser {
+            bytes: bytes.peekable(),
+        };
         p.name()?;
         let standard = -p.clock(false)?;
-        if p.pos == bytes.len() {
+        if p.bytes.peek().is_none() {
             return Some(Self {
                 standard,
                 daylight: None,
             });
         }
         p.name()?;
-        let daylight = if p.bytes.get(p.pos) == Some(&b',') {
+        let daylight = if p.bytes.peek() == Some(&b',') {
             standard + 3600
         } else {
             -p.clock(false)?
@@ -138,7 +147,7 @@ impl Posix {
             return None;
         }
         let end = p.rule()?;
-        if p.pos != bytes.len() {
+        if p.bytes.peek().is_some() {
             return None;
         }
         Some(Self {
@@ -149,23 +158,26 @@ impl Posix {
     /// The v6 plan's observed libc fallback: UTC only when the standard name
     /// or offset cannot even be read. Readable but non-POSIX values are errors.
     pub(super) fn unreadable_name_or_offset(bytes: &[u8]) -> bool {
-        let mut p = Parser { bytes, pos: 0 };
+        let mut p = Parser {
+            bytes: bytes.iter().copied().peekable(),
+        };
         if p.name().is_none() {
             return true;
         }
-        if matches!(bytes.get(p.pos), Some(b'+' | b'-')) {
-            p.pos += 1;
-            while bytes
-                .get(p.pos)
+        if matches!(p.bytes.peek(), Some(b'+' | b'-')) {
+            p.bytes.next();
+            while p
+                .bytes
+                .peek()
                 .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 11 | 12))
             {
-                p.pos += 1;
+                p.bytes.next();
             }
-            if matches!(bytes.get(p.pos), Some(b'+' | b'-')) {
-                p.pos += 1;
+            if matches!(p.bytes.peek(), Some(b'+' | b'-')) {
+                p.bytes.next();
             }
         }
-        !bytes.get(p.pos).is_some_and(u8::is_ascii_digit)
+        !p.bytes.peek().is_some_and(u8::is_ascii_digit)
     }
     pub(super) fn offset(&self, t: i64) -> Option<i32> {
         let Some((daylight, start, end)) = &self.daylight else {

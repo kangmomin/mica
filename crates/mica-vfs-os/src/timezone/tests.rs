@@ -120,9 +120,10 @@ fn fixed(version: u8, offset: i32) -> Vec<u8> {
     fixture(version, &[(offset, false)], &[], &[], "", false)
 }
 fn hour(cache: &mut TzCache, tz: Option<&str>, dir: Option<&str>) -> Result<u8> {
-    cache
-        .local_time(tz.map(OsStr::new), dir.map(OsStr::new), 946684800)
-        .map(|t| t.hour)
+    hour_os(cache, tz.map(OsStr::new), dir.map(OsStr::new))
+}
+fn hour_os(cache: &mut TzCache, tz: Option<&OsStr>, dir: Option<&OsStr>) -> Result<u8> {
+    cache.local_time(tz, dir, 946684800).map(|t| t.hour)
 }
 fn modified(path: &str, nanos: u64) {
     File::options()
@@ -211,6 +212,95 @@ fn tzif_types_transitions_footer_and_validation() {
         .is_none()
     );
     assert!(Tzif::parse(&fixture(0, &[(0, false)], &[(1, 1)], &[], "", false)).is_none());
+}
+
+#[test]
+fn discarded_v1_block_still_validates_every_field() {
+    let valid = fixture(
+        b'2',
+        &[(3600, false), (7200, true)],
+        &[(0, 0), (10, 1)],
+        &[(1, 1), (3_000_000, 2)],
+        "UTC0",
+        true,
+    );
+    assert!(Tzif::parse(&valid).is_some());
+    for (offset, replacement) in [
+        (4, vec![b'9']),                    // version
+        (5, vec![1]),                       // reserved header byte
+        (23, vec![1]),                      // indicator count != type count
+        (39, vec![0]),                      // no local types
+        (43, vec![0]),                      // no abbreviation bytes
+        (48, 0_i32.to_be_bytes().to_vec()), // transitions not increasing
+        (52, vec![2]),                      // transition type out of range
+        (54, i32::MIN.to_be_bytes().to_vec()),
+        (58, vec![2]),    // invalid DST flag
+        (59, vec![4]),    // abbreviation index out of range
+        (69, vec![b'x']), // unterminated abbreviation
+        (70, (-1_i32).to_be_bytes().to_vec()),
+        (78, 0_i32.to_be_bytes().to_vec()), // leap time not increasing
+        (78, 2_i32.to_be_bytes().to_vec()), // leap interval too short
+        (82, 3_i32.to_be_bytes().to_vec()), // invalid correction step
+        (86, vec![0]),                      // UT indicator requires standard time
+        (88, vec![2]),                      // invalid UT indicator
+        (94, vec![b'3']),                   // second header version differs
+    ] {
+        let mut bytes = valid.clone();
+        bytes[offset..offset + replacement.len()].copy_from_slice(&replacement);
+        assert!(Tzif::parse(&bytes).is_none(), "invalid field at {offset}");
+    }
+}
+
+#[test]
+fn tzif_footer_stream_accepts_long_names_and_rule_zeroes() {
+    // POSIX names and rule-number leading zeroes have no finite length limit.
+    // Exercise more than one input chunk without imposing a footer size limit.
+    let name = "A".repeat(12_000);
+    let zeroes = "0".repeat(12_000);
+    for footer in [
+        format!("{name}-1"),
+        format!("<{name}+1>-1"),
+        format!("{name}-1<{name}+2>,M{zeroes}3.{zeroes}2.{zeroes}0,M11.1.0"),
+        format!("{name}-1BBB,J{zeroes}60,J{zeroes}300"),
+        format!("{name}-1BBB,{zeroes}60,{zeroes}300"),
+    ] {
+        let bytes = fixture(b'2', &[(3600, false)], &[(0, 0)], &[], &footer, false);
+        let zone = Tzif::parse(&bytes).unwrap();
+        assert_eq!(zone.local_time(946684800).unwrap().hour, 1);
+    }
+    for footer in ["ABC000", "ABC0DEF,M3.2.0/0002,M11.1.0", "ABC0\n", "ABC0\nx"] {
+        assert!(Tzif::parse(&fixture(b'2', &[(0, false)], &[], &[], footer, false)).is_none());
+    }
+    let mut bytes = fixed(b'2', 0);
+    assert!(Tzif::parse(&bytes).is_some()); // empty footer
+    bytes.pop();
+    assert!(Tzif::parse(&bytes).is_none()); // missing closing newline
+    bytes.push(b'x');
+    assert!(Tzif::parse(&bytes).is_none());
+    let mut bytes = fixed(0, 0);
+    bytes.push(0);
+    assert!(Tzif::parse(&bytes).is_none()); // v1 requires EOF
+}
+
+#[test]
+fn short_zone_files_distinguish_magic_from_fallback() {
+    let temp = Temp::new();
+    let path = temp.file("ShortZone");
+    for size in 0..44 {
+        let mut bytes = vec![0; size];
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(hour(&mut TzCache::default(), Some(&path), None).unwrap(), 0);
+        if size >= 4 {
+            bytes[..4].copy_from_slice(b"TZif");
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                hour(&mut TzCache::default(), Some(&path), None)
+                    .unwrap_err()
+                    .message,
+                "local time unavailable"
+            );
+        }
+    }
 }
 
 #[test]
@@ -319,6 +409,42 @@ fn normalized_key_ignores_tzdir_and_same_key_file_changes() {
     assert_eq!(hour(&mut cache, Some(":"), bd).unwrap(), 0);
     assert_eq!(hour(&mut cache, Some("Asia/Seoul"), Some("")).unwrap(), 9);
     assert_eq!(hour(&mut cache, Some("../missing"), ad).unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_normalized_key_reuses_zone_when_tzdir_changes() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let a = Temp::new();
+    let b = Temp::new();
+    let name = OsStr::from_bytes(b"Zone-\xff");
+    fs::write(a.0.join(name), fixed(0, 3600)).unwrap();
+    fs::write(b.0.join(name), fixed(0, 7200)).unwrap();
+    let mut cache = TzCache::default();
+    assert_eq!(
+        hour_os(&mut cache, Some(name), Some(a.0.as_os_str())).unwrap(),
+        1
+    );
+    assert_eq!(
+        hour_os(
+            &mut cache,
+            Some(OsStr::from_bytes(b":Zone-\xff")),
+            Some(b.0.as_os_str())
+        )
+        .unwrap(),
+        1
+    );
+    // A different normalized key resolves the file in the new TZDIR.
+    assert_eq!(
+        hour_os(
+            &mut cache,
+            Some(OsStr::from_bytes(b"./Zone-\xff")),
+            Some(b.0.as_os_str())
+        )
+        .unwrap(),
+        2
+    );
 }
 
 #[cfg(unix)]

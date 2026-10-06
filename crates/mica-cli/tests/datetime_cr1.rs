@@ -43,20 +43,45 @@ impl Drop for Fixture {
 
 fn tzif(path: &std::path::Path, transitions: i32) {
     let mut file = BufWriter::new(File::create(path).unwrap());
-    file.write_all(b"TZif\0").unwrap();
+    tzif_block(&mut file, 0, false, transitions);
+    file.flush().unwrap();
+}
+
+fn tzif_block(file: &mut impl Write, version: u8, wide: bool, transitions: i32) {
+    file.write_all(b"TZif").unwrap();
+    file.write_all(&[version]).unwrap();
     file.write_all(&[0; 15]).unwrap();
     for count in [0_i32, 0, 0, transitions, 1, 4] {
         file.write_all(&count.to_be_bytes()).unwrap();
     }
     for t in 0..transitions {
-        file.write_all(&t.to_be_bytes()).unwrap();
+        if wide {
+            file.write_all(&i64::from(t).to_be_bytes()).unwrap();
+        } else {
+            file.write_all(&t.to_be_bytes()).unwrap();
+        }
     }
     for _ in 0..transitions {
         file.write_all(&[0]).unwrap();
     }
     file.write_all(&3600_i32.to_be_bytes()).unwrap();
     file.write_all(b"\0\0ABC\0").unwrap();
-    file.flush().unwrap();
+}
+
+fn limited(exe: PathBuf, zone: &std::path::Path, limit_kib: &str) -> Output {
+    Command::new("bash")
+        .args([
+            "-c",
+            "ulimit -c 0; ulimit -v \"$1\"; exec \"$2\" -batch :memory: \"$3\"",
+            "tzif-test",
+            limit_kib,
+        ])
+        .arg(exe)
+        .arg(SQL)
+        .env("TZ", zone)
+        .env_remove("TZDIR")
+        .output()
+        .unwrap()
 }
 
 fn success(output: &Output, expected: &[u8]) {
@@ -166,6 +191,35 @@ fn large_tzif_with_bounded_address_space() {
         String::from_utf8_lossy(&failed.stderr).contains("local time unavailable"),
         "{failed:?}"
     );
+}
+
+#[test]
+fn sparse_non_tzif_uses_utc_with_bounded_address_space() {
+    let fixture = Fixture::new();
+    let zone = fixture.0.join("SparseNonTzif");
+    File::create(&zone).unwrap().set_len(1 << 30).unwrap();
+    // O2 reads the magic before allocating: a 1 GiB ordinary file falls back
+    // to UTC even with a 256 MiB address-space limit (plan §2.4.1(b)).
+    for exe in [o2(), PathBuf::from(env!("CARGO_BIN_EXE_mica"))] {
+        success(&limited(exe, &zone, "262144"), b"2000-01-01 00:00:00\n");
+    }
+}
+
+#[test]
+fn large_v2_tzif_with_bounded_address_space() {
+    let fixture = Fixture::new();
+    let zone = fixture.0.join("LargeV2Zone");
+    let mut file = BufWriter::new(File::create(&zone).unwrap());
+    tzif_block(&mut file, b'2', false, 3_000_000);
+    tzif_block(&mut file, b'2', true, 3_000_000);
+    file.write_all(b"\n<+01>-1\n").unwrap();
+    file.flush().unwrap();
+    assert_eq!(fs::metadata(&zone).unwrap().len(), 42_000_117);
+    // CR2 edge v2big.py: both blocks must be validated, but only the second
+    // block's tables are retained. Pinned O2 succeeds at 64 MiB.
+    for exe in [o2(), PathBuf::from(env!("CARGO_BIN_EXE_mica"))] {
+        success(&limited(exe, &zone, "65536"), b"2000-01-01 01:00:00\n");
+    }
 }
 
 #[test]

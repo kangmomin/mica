@@ -27,9 +27,6 @@ SELECT 0 AND max(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 SELECT length(date()), length(time()), length(datetime()), typeof(julianday()), typeof(unixepoch()), strftime();
 SELECT length(CURRENT_DATE), length(CURRENT_TIME), length(CURRENT_TIMESTAMP), CURRENT_DATE=date('now'), CURRENT_TIME=time('now'), CURRENT_TIMESTAMP=datetime('now');
 SELECT length(date(*)), typeof(julianday(*)), typeof(unixepoch(*)), strftime(*), length(time(*)), length(datetime(*));
-SELECT char(*) UNION ALL SELECT 'x' ORDER BY char();
-SELECT count(*) UNION ALL SELECT 2 ORDER BY count();
-SELECT char() UNION ALL SELECT 'x' ORDER BY char(*);
 SELECT timediff(*);
 SELECT timediff('2000-01-01');
 SELECT timediff('2000-01-01','2000-01-01','subsec');

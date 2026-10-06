@@ -11,7 +11,7 @@ use posix::Posix;
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -149,18 +149,22 @@ impl TzCache {
                 return entry;
             }
             drop(previous);
-            match read_zone(&path, &metadata) {
-                Ok(bytes) if bytes.starts_with(b"TZif") => {
-                    entry.zone = Tzif::parse(&bytes).map(Zone::File);
+            if let Ok(mut file) = fs::File::open(&path) {
+                // Inspect only the header before allocating. Ordinary files,
+                // however large, follow the POSIX/UTC fallback below.
+                let mut header = [0; 44];
+                let complete = file.read_exact(&mut header).is_ok();
+                if header.starts_with(b"TZif") {
+                    // Even a truncated recognized header is a malformed TZif.
+                    if complete {
+                        entry.zone = Tzif::read(&mut file, &header).map(Zone::File);
+                    }
                     // A malformed TZif is unsupported, not a retained file interpretation.
                     if entry.zone.is_some() {
                         entry.identity = id;
                     }
                     return entry;
                 }
-                // Allocation failure must not silently become a UTC fallback.
-                Err(e) if e.kind() == io::ErrorKind::OutOfMemory => return entry,
-                _ => {}
             }
         }
         entry.zone = Posix::parse(key.as_encoded_bytes())
@@ -168,18 +172,6 @@ impl TzCache {
             .map(Zone::Posix);
         entry
     }
-}
-
-fn read_zone(path: &Path, metadata: &fs::Metadata) -> io::Result<Vec<u8>> {
-    let mut file = fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    let size = usize::try_from(metadata.len()).map_err(|_| io::ErrorKind::OutOfMemory)?;
-    bytes
-        .try_reserve_exact(size)
-        .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    // Read::read_to_end also uses fallible reservation if the file grows.
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn leap_year(y: i32) -> bool {
