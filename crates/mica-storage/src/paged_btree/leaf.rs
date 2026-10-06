@@ -31,7 +31,9 @@ impl Page {
         let remaining = self.free + reclaimed - needed;
         let n = self.n - usize::from(remove) + usize::from(body.is_some());
         // Retain the existing rebalance trigger and root-collapse rules.
-        if !root && (n == 0 || self.usable - self.h - remaining < self.usable / 3) {
+        if !root
+            && (n == 0 || (body.is_none() && self.usable - self.h - remaining < self.usable / 3))
+        {
             return Ok(None);
         }
         let mut bytes = self.image.to_vec();

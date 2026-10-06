@@ -284,11 +284,53 @@ impl<P: Pager> PagedBtree<P> {
         };
         Ok((vec![left, right], vec![node.cells[pivot].clone()]))
     }
-    fn finish_root(&mut self, root: Pgno, kind: TreeKind, mut node: Node) -> Result<()> {
+    /// balance_quick (sqlite3.c:77966-78058): the table leaf keeps every cell but the one appended
+    /// after its last cell, which moves alone to a new right sibling; the divider is the leaf's
+    /// new last rowid. Sequential inserts therefore leave full leaves behind, as in SQLite.
+    /// `None` when the leaf without that cell still overflows `pg`.
+    fn quick_split(node: &Node, pg: Pgno, usable: usize) -> Option<(Vec<Node>, Vec<Cell>)> {
+        let n = node.cells.len();
+        if n < 2 {
+            return None;
+        }
+        let left = Node {
+            leaf: true,
+            cells: node.cells[..n - 1].to_vec(),
+            children: Vec::new(),
+        };
+        if !left.fits(pg, usable) {
+            return None;
+        }
+        let right = Node {
+            leaf: true,
+            cells: node.cells[n - 1..].to_vec(),
+            children: Vec::new(),
+        };
+        Some((
+            vec![left, right],
+            vec![Cell::divider(node.cells[n - 2].rowid)],
+        ))
+    }
+    /// `append`: the root is a table leaf that overflows because a cell was added after its last
+    /// cell (see `repair`).
+    fn finish_root(
+        &mut self,
+        root: Pgno,
+        kind: TreeKind,
+        mut node: Node,
+        append: bool,
+    ) -> Result<()> {
         let u = self.pager.usable_size();
         // SQLite balance_deeper / balance-shallower, sqlite3.c:78999, 78907.
         if !node.fits(root, u) {
-            let (nodes, cells) = if node.fits(2, u) {
+            // balance() after balance_deeper, sqlite3.c:79140-79146: the copied root is the only
+            // child of a parent other than page 1, so an appended cell takes balance_quick.
+            let quick = (append && root != 1)
+                .then(|| Self::quick_split(&node, 2, u))
+                .flatten();
+            let (nodes, cells) = if let Some(parts) = quick {
+                parts
+            } else if node.fits(2, u) {
                 (vec![node], Vec::new())
             } else {
                 self.split_node(node, kind)?
@@ -323,25 +365,39 @@ impl<P: Pager> PagedBtree<P> {
         }
         self.store_node(root, kind, &node)
     }
+    /// `append`: `node` is the table leaf that just received a new cell after its last cell. Only
+    /// that first level can take balance_quick (sqlite3.c:79140-79146); the levels above are
+    /// split as before.
     fn repair(
         &mut self,
         mut pg: Pgno,
         kind: TreeKind,
         mut node: Node,
         mut path: Vec<Frame>,
+        mut append: bool,
+        insert: bool,
     ) -> Result<()> {
         let u = self.pager.usable_size();
         let mut changed = true;
         loop {
             let Some(mut parent) = path.pop() else {
                 return if changed {
-                    self.finish_root(pg, kind, node)
+                    self.finish_root(pg, kind, node, append)
                 } else {
                     Ok(())
                 };
             };
             if changed && !node.fits(pg, u) {
-                let (nodes, separators) = self.split_node(node, kind)?;
+                // balance_quick also needs the leaf to be its parent's rightmost child and the
+                // parent not to be page 1.
+                let quick =
+                    (append && parent.pg != 1 && parent.slot + 1 == parent.node.children.len())
+                        .then(|| Self::quick_split(&node, pg, u))
+                        .flatten();
+                let (nodes, separators) = match quick {
+                    Some(parts) => parts,
+                    None => self.split_node(node, kind)?,
+                };
                 let mut children = vec![pg];
                 for (i, part) in nodes.iter().enumerate() {
                     let target = if i == 0 { pg } else { self.pager.allocate()? };
@@ -360,6 +416,7 @@ impl<P: Pager> PagedBtree<P> {
                     .splice(parent.slot..=parent.slot, children);
                 parent.changed = true;
             } else if changed
+                && !insert
                 && (node.cells.is_empty() || node.bytes() < u / 3)
                 && parent.node.children.len() > 1
             {
@@ -409,6 +466,7 @@ impl<P: Pager> PagedBtree<P> {
             pg = parent.pg;
             node = parent.node;
             changed = parent.changed;
+            append = false;
         }
     }
     pub(super) fn insert_cell(
@@ -462,7 +520,13 @@ impl<P: Pager> PagedBtree<P> {
         } else {
             loc.node.cells.insert(loc.slot, cell);
         }
-        self.repair(loc.pg, kind, loc.node, loc.path)
+        // balance(), sqlite3.c:79140-79142: an intkey leaf whose single overflow cell sits after
+        // its last cell.
+        let append = kind == TreeKind::Table
+            && loc.node.leaf
+            && !loc.found
+            && loc.slot + 1 == loc.node.cells.len();
+        self.repair(loc.pg, kind, loc.node, loc.path, append, true)
     }
     pub(super) fn delete_cell(
         &mut self,
@@ -517,7 +581,7 @@ impl<P: Pager> PagedBtree<P> {
                         .pop()
                         .ok_or_else(|| corrupt("empty predecessor leaf"))?;
                     loc.path[owner].node.cells[loc.slot] = replacement;
-                    return self.repair(pg, kind, node, loc.path);
+                    return self.repair(pg, kind, node, loc.path, false, false);
                 }
                 let slot = node.cells.len();
                 let child = node.children[slot];
@@ -531,7 +595,7 @@ impl<P: Pager> PagedBtree<P> {
             }
         }
         loc.node.cells.remove(loc.slot);
-        self.repair(loc.pg, kind, loc.node, loc.path)
+        self.repair(loc.pg, kind, loc.node, loc.path, false, false)
     }
 }
 
