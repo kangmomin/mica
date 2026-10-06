@@ -132,6 +132,87 @@ fn strftime_preserves_bytes_and_enforces_length_limit() {
 }
 
 #[test]
+fn strftime_reserves_the_terminating_byte_at_the_length_limit() {
+    struct Limit;
+    impl functions::FunctionContext for Limit {
+        fn max_length(&self) -> usize {
+            64
+        }
+    }
+    // O2 = /workspace/best-of-opus-5.5-opus/oracle/o2build/sqlite3
+    // O2 -batch :memory: <<'SQL'
+    // .limit length 64
+    // SELECT strftime('%F%F%F%F%F%F%j','2000-01-01');
+    // SELECT strftime('%F%F%F%F%F%F%Y','2000-01-01');
+    // SQL
+    // 63 bytes succeed; 64 bytes report "string or blob too big" (18).
+    // Small O2 limits also depend on allocation rounding. Use a multiple of
+    // eight here, like Mica's only real limit, the fixed default 1,000,000,000.
+    assert_eq!(
+        functions::call_with_context(
+            "strftime",
+            &[Value::text("%F%F%F%F%F%F%j"), Value::text("2000-01-01")],
+            &Limit,
+        )
+        .unwrap(),
+        Value::text(&format!("{}001", "2000-01-01".repeat(6)))
+    );
+    let error = functions::call_with_context(
+        "strftime",
+        &[Value::text("%F%F%F%F%F%F%Y"), Value::text("2000-01-01")],
+        &Limit,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, mica_types::ResultCode::TooBig);
+    assert_eq!(error.message, "string or blob too big");
+}
+
+#[test]
+fn localtime_negative_fraction_uses_per_character_seconds() {
+    struct Utc;
+    impl functions::FunctionContext for Utc {
+        fn local_time(
+            &self,
+            unix_seconds: i64,
+        ) -> mica_types::Result<mica_types::datetime::LocalTime> {
+            assert_eq!(unix_seconds, 946_684_800);
+            Ok(mica_types::datetime::LocalTime {
+                year: 2000,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            })
+        }
+    }
+    // Pinned O2 command for each function/shift below:
+    // TZ=UTC /workspace/best-of-opus-5.5-opus/oracle/o2build/sqlite3 :memory:
+    // "SELECT hex(<function>('-4713-11-24 12:00:00','<shift>','localtime','subsec'));"
+    // -0.5: time 30303A30303A30302E2C2727, datetime adds 303030302D30312D303120.
+    // -0.25: same prefixes, suffix 2E2E2C27. sqlite3.c:24711,25237-25246,25284-25293.
+    for (shift, suffix) in [("-0.5 seconds", ".,''"), ("-0.25 seconds", "..,'")] {
+        for (function, prefix) in [("time", "00:00:00"), ("datetime", "0000-01-01 00:00:00")] {
+            assert_eq!(
+                functions::call_with_context(
+                    function,
+                    &[
+                        Value::text("-4713-11-24 12:00:00"),
+                        Value::text(shift),
+                        Value::text("localtime"),
+                        Value::text("subsec"),
+                    ],
+                    &Utc,
+                )
+                .unwrap(),
+                Value::text(&format!("{prefix}{suffix}")),
+                "{function}, {shift}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nonfinite_fractional_time_modifiers_keep_signed_remainders() {
     // O2 command for each generated sign/length:
     // TZ=UTC sqlite3 :memory: "SELECT datetime('2000-01-01',
