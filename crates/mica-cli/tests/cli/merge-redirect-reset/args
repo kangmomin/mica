@@ -1,0 +1,8 @@
+-batch
+-cmd
+SELECT 1;
+-cmd
+.output stderr
+-cmd
+.print x
+:memory:

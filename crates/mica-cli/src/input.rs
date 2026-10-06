@@ -1,6 +1,5 @@
 //! Input frames and completion, ported from shell.c:28127-28556 and complete.c.
 use crate::{
-    db::Failure,
     state::{ShellState, diagnostic},
     text,
 };
@@ -194,6 +193,10 @@ fn terminator(b: &[u8]) -> bool {
 /// sqlite3_complete, sqlite3.c:177817-178000. Also returns the first complete
 /// statement boundary for X1, which rejects invalid UTF-8 without losing neighbors.
 pub(crate) fn complete(bytes: &[u8]) -> (bool, Option<usize>) {
+    scan_complete(text::cstr(bytes), false)
+}
+// X1 callers already removed the NUL tail. Do not strlen/rescan it per statement.
+fn scan_complete(b: &[u8], first_only: bool) -> (bool, Option<usize>) {
     const TRANS: [[usize; 8]; 8] = [
         [1, 0, 2, 3, 4, 2, 2, 2],
         [1, 1, 2, 3, 4, 2, 2, 2],
@@ -204,7 +207,6 @@ pub(crate) fn complete(bytes: &[u8]) -> (bool, Option<usize>) {
         [6, 6, 5, 5, 5, 5, 5, 7],
         [1, 7, 5, 5, 5, 5, 5, 5],
     ];
-    let b = text::cstr(bytes);
     let mut i = 0;
     let mut state = 0;
     let mut first = None;
@@ -274,13 +276,16 @@ pub(crate) fn complete(bytes: &[u8]) -> (bool, Option<usize>) {
         i += 1;
         if c == b';' && state == 1 && first.is_none() {
             first = Some(i);
+            if first_only {
+                return (true, first);
+            }
         }
     }
     (state == 1, first)
 }
 struct SqlOutcome {
     code: i32,
-    invalid: bool,
+    diagnostics: Vec<u8>,
 }
 impl ShellState {
     pub(crate) fn echo_input(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -291,7 +296,7 @@ impl ShellState {
         Ok(())
     }
     fn report_sql(
-        &self,
+        out: &mut dyn Write,
         source: Source,
         err: &Error,
         prepare: bool,
@@ -310,72 +315,64 @@ impl ShellState {
                 if prepare { "in prepare" } else { "stepping" }
             ),
         };
-        diagnostic(&[head.as_bytes(), err.message.as_bytes()])?;
+        out.write_all(head.as_bytes())?;
+        out.write_all(err.message.as_bytes())?;
         if err.code.code() > 1 {
-            diagnostic(&[format!(" ({})", err.code.code()).as_bytes()])?;
+            write!(out, " ({})", err.code.code())?;
         }
-        diagnostic(&[b"\n"])?;
+        out.write_all(b"\n")?;
         if prepare
             && err.code == ResultCode::Error
             && let Some(sql) = context
         {
-            diagnostic(&[
-                b"  ",
-                sql.trim().lines().next().unwrap_or("").as_bytes(),
-                b"\n  ^--- error here\n",
-            ])?;
+            out.write_all(b"  ")?;
+            out.write_all(sql.trim().lines().next().unwrap_or("").as_bytes())?;
+            out.write_all(b"\n  ^--- error here\n")?;
         }
         Ok(())
     }
-    fn utf8_sql(&mut self, sql: &str, source: Source) -> io::Result<i32> {
-        let result = if let Some(db) = &self.db {
-            db.execute(sql, &mut self.settings, &mut self.output)?
-        } else {
-            return Ok(1);
-        };
-        if let Some(Failure {
-            error,
-            prepare,
-            tail,
-        }) = result
-        {
-            self.report_sql(source, &error, prepare, Some(&tail))?;
-            Ok(error.code.code())
-        } else {
-            Ok(0)
-        }
-    }
     fn sql_bytes(&mut self, bytes: &[u8], mut source: Source) -> io::Result<SqlOutcome> {
+        let mut outcome = SqlOutcome {
+            code: 0,
+            diagnostics: Vec::new(),
+        };
         if !self.open_db(false)? {
-            return Ok(SqlOutcome {
-                code: 1,
-                invalid: false,
-            });
+            outcome.code = 1;
+            return Ok(outcome);
         }
         let bytes = text::cstr(bytes);
-        if let Ok(sql) = std::str::from_utf8(bytes) {
-            return Ok(SqlOutcome {
-                code: self.utf8_sql(sql, source)?,
-                invalid: false,
-            });
-        }
+        let utf8 = std::str::from_utf8(bytes).is_ok();
         let mut tail = bytes;
-        let mut invalid = false;
-        let mut code = 0;
         while !tail.is_empty() {
-            let end = complete(tail).1.unwrap_or(tail.len());
+            let end = if utf8 {
+                tail.len()
+            } else {
+                scan_complete(tail, true).1.unwrap_or(tail.len())
+            };
             let (statement, rest) = tail.split_at(end);
             match std::str::from_utf8(statement) {
                 Ok(sql) => {
-                    code = self.utf8_sql(sql, source)?;
-                    if code != 0 {
+                    if let Some(db) = &self.db
+                        && let Some(failure) =
+                            db.execute(sql, &mut self.settings, &mut self.output)?
+                    {
+                        outcome.code = failure.error.code.code();
+                        Self::report_sql(
+                            &mut outcome.diagnostics,
+                            source,
+                            &failure.error,
+                            failure.prepare,
+                            Some(&failure.tail),
+                        )?;
                         break;
                     }
                 }
                 Err(_) => {
-                    invalid = true;
+                    // X1 is skipped as if O2 had successfully executed it. Its
+                    // persistent exit status must never trigger a bail decision.
                     self.invalid_input = true;
-                    self.report_sql(
+                    Self::report_sql(
+                        &mut outcome.diagnostics,
                         source,
                         &Error::new(ResultCode::Error, "non-UTF-8 input"),
                         true,
@@ -383,15 +380,12 @@ impl ShellState {
                     )?;
                 }
             }
-            if self.bail && !matches!(source, Source::Interactive) && invalid {
-                break;
-            }
             if let Source::Line(n) = &mut source {
                 *n = n.saturating_add(statement.iter().filter(|&&c| c == b'\n').count());
             }
             tail = rest;
         }
-        Ok(SqlOutcome { code, invalid })
+        Ok(outcome)
     }
     /// Argument SQL never consumes .once or reports timer/changes.
     pub(crate) fn argument_sql(&mut self, bytes: &[u8], echo: bool) -> io::Result<i32> {
@@ -402,11 +396,8 @@ impl ShellState {
             self.echo_input(bytes)?;
         }
         let outcome = self.sql_bytes(bytes, Source::Argument)?;
-        Ok(if outcome.invalid && self.bail {
-            1
-        } else {
-            outcome.code
-        })
+        diagnostic(&[&outcome.diagnostics])?;
+        Ok(outcome.code)
     }
     fn group(&mut self, bytes: &[u8], source: Source) -> io::Result<bool> {
         // open_db precedes BEGIN_TIMER, shell.c:28358.
@@ -422,7 +413,7 @@ impl ShellState {
             let user = now.0.saturating_sub(cpu.0);
             let sys = now.1.saturating_sub(cpu.1);
             writeln!(
-                io::stdout(),
+                crate::state::stdout(),
                 "Run Time: real {}.{:03} user {}.{:06} sys {}.{:06}",
                 elapsed / 1000,
                 elapsed % 1000,
@@ -432,7 +423,9 @@ impl ShellState {
                 sys % 1_000_000
             )?;
         }
-        let failed = outcome.code != 0 || outcome.invalid;
+        // runOneSqlLine, shell.c:28360-28363: END_TIMER precedes diagnostics.
+        diagnostic(&[&outcome.diagnostics])?;
+        let failed = outcome.code != 0;
         if !failed
             && self.changes
             && let Some(db) = &self.db
@@ -469,15 +462,15 @@ impl ShellState {
         let mut scan = Scan::default();
         let mut failed = false;
         while (!failed || !self.bail || interactive) && self.exit.is_none() {
-            self.output.flush()?;
+            self.output.direct().flush()?;
             if interactive {
                 let p = if sql.is_empty() {
                     text::cstr(&self.prompt).to_vec()
                 } else {
                     scan.prompt(&self.continue_prompt)
                 };
-                io::stdout().write_all(&p)?;
-                io::stdout().flush()?;
+                crate::state::stdout().write_all(&p)?;
+                crate::state::stdout().flush()?;
             }
             if !local_getline(input, &mut line)? {
                 if interactive {

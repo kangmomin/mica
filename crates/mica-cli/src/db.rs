@@ -1,7 +1,7 @@
 //! Connection ownership and the public engine boundary (approved plan §6.1).
 use crate::{
     render,
-    state::{Settings, ShellState, diagnostic},
+    state::{Output, Settings, ShellState, diagnostic},
 };
 use mica_engine::{Connection, Error, OpenOptions, ResultCode, Step, Value};
 use mica_storage::vfs::Vfs;
@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     path::PathBuf,
 };
 
@@ -62,7 +62,7 @@ impl Db {
         &self,
         sql: &str,
         settings: &mut Settings,
-        out: &mut dyn Write,
+        out: &mut Output,
     ) -> io::Result<Option<Failure>> {
         with_db!(self, c, execute(c, sql, settings, out))
     }
@@ -76,11 +76,62 @@ impl Db {
         with_db!(self, c, c.close())
     }
 }
+// Every case variant of the three named-parameter prefixes; no SQL rewriting.
+const SPECIAL_PARAMETERS: &[(&str, bool)] = &[
+    (":inf", true),
+    (":Inf", true),
+    (":iNf", true),
+    (":INf", true),
+    (":inF", true),
+    (":InF", true),
+    (":iNF", true),
+    (":INF", true),
+    (":nan", false),
+    (":Nan", false),
+    (":nAn", false),
+    (":NAn", false),
+    (":naN", false),
+    (":NaN", false),
+    (":nAN", false),
+    (":NAN", false),
+    ("@inf", true),
+    ("@Inf", true),
+    ("@iNf", true),
+    ("@INf", true),
+    ("@inF", true),
+    ("@InF", true),
+    ("@iNF", true),
+    ("@INF", true),
+    ("@nan", false),
+    ("@Nan", false),
+    ("@nAn", false),
+    ("@NAn", false),
+    ("@naN", false),
+    ("@NaN", false),
+    ("@nAN", false),
+    ("@NAN", false),
+    ("$inf", true),
+    ("$Inf", true),
+    ("$iNf", true),
+    ("$INf", true),
+    ("$inF", true),
+    ("$InF", true),
+    ("$iNF", true),
+    ("$INF", true),
+    ("$nan", false),
+    ("$Nan", false),
+    ("$nAn", false),
+    ("$NAn", false),
+    ("$naN", false),
+    ("$NaN", false),
+    ("$nAN", false),
+    ("$NAN", false),
+];
 fn execute<V: Vfs>(
     db: &Connection<V>,
     mut sql: &str,
     settings: &mut Settings,
-    out: &mut dyn Write,
+    out: &mut Output,
 ) -> io::Result<Option<Failure>> {
     loop {
         let prepared = match db.prepare(sql) {
@@ -90,6 +141,24 @@ fn execute<V: Vfs>(
         let Some((mut statement, used)) = prepared else {
             return Ok(None);
         };
+        // bind_prepared_stmt, shell.c:20349-20390. Without sqlite_parameters,
+        // LIKE _INF/_NAN supplies special values; other parameters stay NULL.
+        if statement.parameter_count() > 0 {
+            for &(name, infinity) in SPECIAL_PARAMETERS {
+                if let Some(index) = statement.parameter_index(name)
+                    && let Err(e) = statement.bind(
+                        index,
+                        if infinity {
+                            Value::Real(f64::INFINITY)
+                        } else {
+                            Value::Null
+                        },
+                    )
+                {
+                    return Ok(Some(Failure::new(e, false, sql)));
+                }
+            }
+        }
         if let Some(e) = render::statement(&mut statement, settings, out)? {
             return Ok(Some(Failure::new(e, false, sql)));
         }

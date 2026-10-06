@@ -1,0 +1,4 @@
+CREATE TABLE t(x);
+.timer on
+SELECT 1;
+INSERT INTO t VALUES(5);

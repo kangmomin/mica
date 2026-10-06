@@ -1,0 +1,21 @@
+CREATE TABLE n(i, s);
+INSERT INTO n VALUES(1, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx');
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+INSERT INTO n SELECT i+(SELECT max(i) FROM n), s FROM n;
+.mode quote
+.output qo.txt
+SELECT * FROM n;

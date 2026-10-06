@@ -35,14 +35,24 @@ pub(crate) fn real20(r: f64) -> io::Result<Vec<u8>> {
     }
 }
 pub(crate) fn quoted(out: &mut dyn Write, b: &[u8], delimiter: u8) -> io::Result<()> {
-    out.write_all(&[delimiter])?;
-    for &c in cstr(b) {
-        out.write_all(&[c])?;
-        if c == delimiter {
-            out.write_all(&[c])?;
-        }
+    // output_quoted_string's mode changes flush the designated FILE, even on Linux.
+    if delimiter == b'\'' {
+        out.flush()?;
     }
-    out.write_all(&[delimiter])
+    out.write_all(&[delimiter])?;
+    // Emit contiguous runs as shell.c does, rather than locking once per byte.
+    let mut tail = cstr(b);
+    while let Some(i) = tail.iter().position(|&c| c == delimiter) {
+        out.write_all(&tail[..=i])?;
+        out.write_all(&[delimiter])?;
+        tail = &tail[i + 1..];
+    }
+    out.write_all(tail)?;
+    out.write_all(&[delimiter])?;
+    if delimiter == b'\'' {
+        out.flush()?;
+    }
+    Ok(())
 }
 /// shell.c:18576-18588, used by output_quoted_escaped_string (18642-18705).
 fn unused(b: &[u8], first: &[u8], second: &[u8]) -> Vec<u8> {
@@ -64,6 +74,8 @@ fn unused(b: &[u8], first: &[u8], second: &[u8]) -> Vec<u8> {
     Vec::new()
 }
 pub(crate) fn quoted_escaped(out: &mut dyn Write, b: &[u8]) -> io::Result<()> {
+    // shell.c:18646,18700: flush before and after the complete escaped value.
+    out.flush()?;
     let b = cstr(b);
     let nl = b.contains(&b'\n').then(|| unused(b, b"\\n", b"\\012"));
     let cr = b.contains(&b'\r').then(|| unused(b, b"\\r", b"\\015"));
@@ -90,7 +102,7 @@ pub(crate) fn quoted_escaped(out: &mut dyn Write, b: &[u8]) -> io::Result<()> {
             write!(out, "',char({code}))")?;
         }
     }
-    Ok(())
+    out.flush()
 }
 pub(crate) fn hex_blob(out: &mut dyn Write, bytes: &[u8], upper: bool) -> io::Result<()> {
     out.write_all(if upper { b"X'" } else { b"x'" })?;

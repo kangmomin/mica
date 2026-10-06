@@ -46,6 +46,31 @@ OPTIONS include:
    -tabs                set output mode to 'tabs'
    -version             show the Mica version
 "#;
+// Keep refusal policy in data rather than a second option-dispatch chain.
+const REFUSED_OPTIONS: &[&[u8]] = &[
+    b"safe",
+    b"memtrace",
+    b"mmap",
+    b"vfs",
+    b"zip",
+    b"append",
+    b"deserialize",
+    b"maxsize",
+    b"nofollow",
+    b"lookaside",
+    b"pagecache",
+    b"heap",
+    b"sorterref",
+    b"stats",
+    b"A",
+    b"eqp",
+    b"eqpfull",
+    b"scanstats",
+    b"nonce",
+    b"unsafe-testing",
+    b"backslash",
+    b"pcachetrace",
+];
 fn main() {
     let status = match entry() {
         Ok(status) => status,
@@ -54,6 +79,7 @@ fn main() {
             1
         }
     };
+    state::finish_output();
     std::process::exit(status);
 }
 fn option(arg: &[u8]) -> Option<&[u8]> {
@@ -70,6 +96,16 @@ fn entry() -> io::Result<i32> {
         args.push(arg.into_encoded_bytes());
     }
     let mut shell = ShellState::new(b":memory:".to_vec());
+    let result = run(&mut shell, args);
+    result.map(|code| {
+        if code == 0 && shell.invalid_input {
+            1
+        } else {
+            code
+        }
+    })
+}
+fn run(shell: &mut ShellState, args: Vec<Vec<u8>>) -> io::Result<i32> {
     shell.interactive = io::stdin().is_terminal();
     let mut name = None;
     let mut commands = Vec::new();
@@ -91,7 +127,7 @@ fn entry() -> io::Result<i32> {
         let opt = option(arg).unwrap_or_default();
         match opt {
             b"" => end = i,
-            b"separator" | b"nullvalue" | b"newline" | b"cmd" | b"init" => {
+            b"separator" | b"nullvalue" | b"newline" | b"cmd" | b"init" | b"threadsafe" => {
                 i += 1;
                 let Some(value) = args.get(i) else {
                     return missing(arg);
@@ -106,11 +142,7 @@ fn entry() -> io::Result<i32> {
                 diagnostic(&[b"mica: -readonly is not supported\n"])?;
                 return Ok(1);
             }
-            // [Assumption] X7 does not prescribe option wording; use X3's
-            // startup-option diagnostic consistently for the excluded switches.
-            b"safe" | b"memtrace" | b"mmap" | b"vfs" | b"zip" | b"append" | b"deserialize"
-            | b"maxsize" | b"nofollow" | b"lookaside" | b"pagecache" | b"heap" | b"sorterref"
-            | b"stats" | b"A" | b"eqp" | b"eqpfull" | b"scanstats" => {
+            opt if REFUSED_OPTIONS.contains(&opt) => {
                 diagnostic(&[b"mica: -", opt, b" is not supported\n"])?;
                 return Ok(1);
             }
@@ -157,6 +189,9 @@ fn entry() -> io::Result<i32> {
         };
         match opt {
             b"init" => i += 1,
+            // shell.c:29322: also skip the argument after N.
+            b"threadsafe" => i += 2,
+            b"utf8" | b"no-utf8" => {}
             b"html" => shell.settings.mode = Mode::Html,
             b"list" => shell.settings.mode = Mode::List,
             b"line" => shell.settings.mode = Mode::Line,
@@ -203,11 +238,11 @@ fn entry() -> io::Result<i32> {
             b"bail" | b"batch" => {}
             b"interactive" => shell.interactive = true,
             b"version" => {
-                writeln!(io::stdout(), "{VERSION}")?;
+                writeln!(crate::state::stdout(), "{VERSION}")?;
                 return Ok(0);
             }
             b"help" => {
-                io::stderr().write_all(USAGE.as_bytes())?;
+                diagnostic(&[USAGE.as_bytes()])?;
                 return Ok(1);
             }
             b"cmd" => {
@@ -257,9 +292,13 @@ fn entry() -> io::Result<i32> {
         }
     } else {
         if shell.interactive {
-            writeln!(io::stdout(), "{VERSION}\nEnter \".help\" for usage hints.")?;
+            writeln!(
+                crate::state::stdout(),
+                "{VERSION}\nEnter \".help\" for usage hints."
+            )?;
             if default_name && args.is_empty() {
-                io::stdout().write_all(b"Connected to a transient in-memory database.\n")?;
+                crate::state::stdout()
+                    .write_all(b"Connected to a transient in-memory database.\n")?;
             }
         }
         let interactive = shell.interactive;
@@ -267,10 +306,7 @@ fn entry() -> io::Result<i32> {
     }
     if let Some(code) = shell.exit {
         status = code;
-    } else if status == 0 && shell.invalid_input {
-        status = 1;
     }
-    shell.output.flush()?;
     shell.close_db()?;
     Ok(status)
 }

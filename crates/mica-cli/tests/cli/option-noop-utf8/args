@@ -1,0 +1,6 @@
+-batch
+-utf8
+-no-utf8
+-threadsafe
+2
+:memory:

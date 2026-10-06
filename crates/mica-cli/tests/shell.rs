@@ -254,7 +254,7 @@ fn non_utf8_statements_preserve_valid_neighbors_and_multiline_boundaries() {
 }
 
 #[test]
-fn non_utf8_trigger_is_rejected_as_a_whole_and_bail_is_respected() {
+fn non_utf8_trigger_is_rejected_as_a_whole_and_x1_does_not_bail() {
     let out = run_bytes(
         &["-batch"],
         b"CREATE TABLE t(v); CREATE TABLE log(v);\n\
@@ -271,7 +271,7 @@ fn non_utf8_trigger_is_rejected_as_a_whole_and_bail_is_respected() {
         b"SELECT 1; SELECT '\xff'; SELECT 2;\nSELECT 3;\n",
     );
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(out.stdout, b"1\n");
+    assert_eq!(out.stdout, b"1\n2\n3\n");
     let out = run_bytes(&["-interactive"], b"SELECT '\xff';\nSELECT 2;\n.quit\n");
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stderr, b"Parse error: non-UTF-8 input\n");
@@ -315,5 +315,84 @@ fn non_utf8_arguments_and_cmd_keep_failure_status_and_continue() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, b"9\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_stdout_stops_before_trailing_dml_like_o2() {
+    use std::{fs, io, os::unix::process::ExitStatusExt, path::Path};
+    let root = std::env::temp_dir().join(format!("mica-cli-epipe-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("e"), []).unwrap();
+    let oracle = fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.oracles/build/sqlite3"),
+    )
+    .unwrap();
+    let input = b"CREATE TABLE t(x);\nINSERT INTO t VALUES(1);\nSELECT 1;\nUPDATE t SET x=99;\n";
+    let mut contents = Vec::new();
+    for (name, exe) in [
+        ("mica", Path::new(env!("CARGO_BIN_EXE_mica"))),
+        ("o2", oracle.as_path()),
+    ] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let db = root.join(format!("{name}.db"));
+        let mut child = Command::new(exe)
+            .args(["-init", "e", "-batch"])
+            .arg(&db)
+            .current_dir(&root)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Err(e) = child.stdin.take().unwrap().write_all(input) {
+            assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.stderr.is_empty(), "{name}: {:?}", output.stderr);
+        if name == "mica" {
+            assert_eq!(output.status.code(), Some(141));
+        } else {
+            assert_eq!(output.status.signal(), Some(13));
+        }
+        let query = Command::new(&oracle)
+            .args(["-init", "e"])
+            .arg(&db)
+            .arg("SELECT x FROM t;")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(query.status.success(), "{:?}", query.stderr);
+        assert!(query.stderr.is_empty());
+        assert_eq!(query.stdout, b"1\n", "{name}: trailing DML ran");
+        contents.push(query.stdout);
+    }
+    assert_eq!(contents[0], contents[1]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_timer_and_prompt_order_match_o2() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new("python3")
+        .arg(root.join("tests/fixtures/cli_pty.py"))
+        .arg(env!("CARGO_BIN_EXE_mica"))
+        .arg(root.join(".oracles/build/sqlite3"))
+        .output()
+        .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("SKIPPED: {}", String::from_utf8_lossy(&output.stdout));
+        return;
+    }
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -136,11 +136,14 @@ fn command(token: &[u8]) -> Option<&'static str> {
         ("backup", 3),
         ("save", 3),
         ("bail", 3),
+        ("binary", 3),
+        ("breakpoint", 3),
         ("cd", 2),
         ("changes", 3),
         ("check", 3),
         ("clone", 1),
         ("connection", 1),
+        ("crnl", 4),
         ("databases", 2),
         ("dbconfig", 3),
         ("dump", 1),
@@ -175,6 +178,8 @@ fn command(token: &[u8]) -> Option<&'static str> {
         ("restore", 3),
         ("scanstats", 1),
         ("schema", 1),
+        ("selecttrace", 11),
+        ("treetrace", 9),
         ("selftest", 4),
         ("separator", 1),
         ("sha3sum", 4),
@@ -194,6 +199,7 @@ fn command(token: &[u8]) -> Option<&'static str> {
         ("vfsinfo", 1),
         ("vfslist", 1),
         ("vfsname", 1),
+        ("wheretrace", 1),
         ("width", 1),
     ];
     for &(name, min) in COMMANDS {
@@ -215,6 +221,24 @@ impl ShellState {
         };
         let mut rc = 0;
         match command(token) {
+            Some("binary" | "crnl") => {
+                let name = command(token).unwrap_or("");
+                if args.len() == 2 {
+                    boolean(&args[1])?;
+                    self.output.direct().flush()?;
+                } else {
+                    // shell.c:24908-24910,25043-25045: notices only on bad arity.
+                    diagnostic(&[if name == "binary" {
+                        b"The \".binary\" command is deprecated. Use \".crnl\" instead.\n"
+                            .as_slice()
+                    } else {
+                        b"The \".crnl\" is a no-op on non-Windows machines.\n"
+                    }])?;
+                    diagnostic(&[format!("Usage: .{name} on|off\n").as_bytes()])?;
+                    rc = 1;
+                }
+            }
+            Some("breakpoint" | "selecttrace" | "treetrace" | "wheretrace") => {}
             Some("bail" | "changes" | "echo" | "headers" | "timer") => {
                 let name = command(token).unwrap_or("");
                 if args.len() != 2 {
@@ -237,7 +261,7 @@ impl ShellState {
             }
             Some("help") => {
                 let p = args.get(1).map(Vec::as_slice);
-                if help::show(&mut self.output, p)? == 0
+                if help::show(self.output.direct(), p)? == 0
                     && let Some(p) = p
                 {
                     self.output.write_all(b"Nothing matches '")?;
@@ -514,7 +538,7 @@ impl ShellState {
         let name = &args[1];
         if name.starts_with(b"|") {
             diagnostic(&[b"Error: pipes are not supported in this OS\n"])?;
-            self.output.target = Target::Stdout;
+            self.output.read_pipe_refused();
             return Ok(1);
         }
         match open_input(name) {
@@ -539,7 +563,7 @@ impl ShellState {
                 self.output.write_all(b"ERROR: unknown option: \"")?;
                 self.output.write_all(z)?;
                 self.output.write_all(b"\".  Usage:\n")?;
-                help::show(&mut self.output, Some(&args[0]))?;
+                help::show(self.output.direct(), Some(&args[0]))?;
                 return Ok(1);
             } else if file.is_none() {
                 file = Some(z.clone());
@@ -556,7 +580,7 @@ impl ShellState {
                 self.output.write_all(b"ERROR: extra parameter: \"")?;
                 self.output.write_all(z)?;
                 self.output.write_all(b"\".  Usage:\n")?;
-                help::show(&mut self.output, Some(&args[0]))?;
+                help::show(self.output.direct(), Some(&args[0]))?;
                 return Ok(1);
             }
         }
@@ -585,7 +609,7 @@ impl ShellState {
                 }
             },
         };
-        self.output.target = target;
+        self.output.redirect(target);
         self.output.name = name[..name.len().min(4095)].to_vec();
         if bom {
             self.output.write_all(b"\xef\xbb\xbf\xef\xbb\xbf")?;

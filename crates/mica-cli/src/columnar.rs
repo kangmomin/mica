@@ -1,7 +1,7 @@
 //! Table layout port: shell.c:20467-20816. Width counts UTF-8 lead bytes.
 use crate::render::Rows;
 use crate::{
-    state::{Mode, Settings},
+    state::{Mode, Output, Settings},
     text,
 };
 use mica_engine::{Error, Step};
@@ -125,7 +125,7 @@ fn rule(
 pub(crate) fn statement(
     stmt: &mut dyn Rows,
     s: &mut Settings,
-    out: &mut dyn Write,
+    out: &mut Output,
 ) -> io::Result<Option<Error>> {
     match stmt.step() {
         Ok(Step::Done) => return Ok(None),
@@ -219,7 +219,11 @@ pub(crate) fn statement(
     }
     if s.mode != Mode::Column || s.headers {
         if s.mode != Mode::Column {
-            out.write_all(if boxmode { "│ ".as_bytes() } else { b"| " })?;
+            if boxmode {
+                out.write_all("│ ".as_bytes())?;
+            } else {
+                out.direct().write_all(b"| ")?;
+            }
         }
         for (i, b) in header.iter().enumerate() {
             if s.mode == Mode::Column {
@@ -230,25 +234,29 @@ pub(crate) fn statement(
                 out.write_all(b)?;
                 text::spaces(out, n.div_ceil(2))?;
             }
-            out.write_all(if s.mode == Mode::Column {
-                if i + 1 == columns { b"\n" } else { b"  " }
-            } else if boxmode {
-                if i + 1 == columns {
-                    " │\n".as_bytes()
-                } else {
-                    " │ ".as_bytes()
-                }
-            } else if i + 1 == columns {
-                b" |\n"
+            if s.mode == Mode::Column {
+                out.direct()
+                    .write_all(if i + 1 == columns { b"\n" } else { b"  " })?;
             } else {
-                b" | "
-            })?;
+                out.write_all(if boxmode {
+                    if i + 1 == columns {
+                        " │\n".as_bytes()
+                    } else {
+                        " │ ".as_bytes()
+                    }
+                } else if i + 1 == columns {
+                    b" |\n"
+                } else {
+                    b" | "
+                })?;
+            }
         }
         match s.mode {
             Mode::Column => {
                 for (i, &w) in widths.iter().enumerate() {
                     text::repeat(out, b"-", w)?;
-                    out.write_all(if i + 1 == columns { b"\n" } else { b"  " })?;
+                    out.direct()
+                        .write_all(if i + 1 == columns { b"\n" } else { b"  " })?;
                 }
             }
             Mode::Box => rule(

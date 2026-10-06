@@ -48,6 +48,7 @@
         from the ".mode" output mode
      *  If FILE begins with "|" then it is a command that generates the
         input text.
+,imposter INDEX TABLE    Create imposter table TABLE on index INDEX
 .indexes ?TABLE?         Show names of indexes
                            If TABLE is specified, only show indexes for
                            tables matching TABLE using the LIKE operator.
@@ -128,6 +129,10 @@
    Options:
       --indent             Try to pretty-print the schema
       --nosys              Omit objects whose names start with "sqlite_"
+,selftest ?OPTIONS?      Run tests defined in the SELFTEST table
+    Options:
+       --init               Create a new SELFTEST table
+       -v                   Verbose output
 .separator COL ?ROW?     Change the column and row separators
 .sha3sum ...             Compute a SHA3 hash of database content
     Options:
@@ -146,6 +151,9 @@
    vmstep                   Show the virtual machine step count only
 .system CMD ARGS...      Run CMD ARGS... in a system shell
 .tables ?TABLE?          List names of tables matching LIKE pattern TABLE
+,testcase NAME           Begin redirecting output to 'testcase-out.txt'
+,testctrl CMD ...        Run various sqlite3_test_control() operations
+                           Run ".testctrl" with no arguments for details
 .timeout MS              Try opening locked tables for MS milliseconds
 .timer on|off            Turn SQL timer on or off
 .trace ?OPTIONS?         Output each SQL statement as it is run
@@ -165,11 +173,3 @@
 .vfsname ?AUX?           Print the name of the VFS stack
 .width NUM1 NUM2 ...     Set minimum column widths for columnar output
      Negative values right-justify
-,imposter INDEX TABLE    Create imposter table TABLE on index INDEX
-,selftest ?OPTIONS?      Run tests defined in the SELFTEST table
-    Options:
-       --init               Create a new SELFTEST table
-       -v                   Verbose output
-,testcase NAME           Begin redirecting output to 'testcase-out.txt'
-,testctrl CMD ...        Run various sqlite3_test_control() operations
-                           Run ".testctrl" with no arguments for details

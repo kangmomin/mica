@@ -73,6 +73,35 @@ fn argument(b: &[u8]) -> OsString {
     String::from_utf8_lossy(b).into_owned().into()
 }
 fn run(exe: &Path, root: &Path, args: &[OsString], input: Vec<u8>) -> io::Result<Output> {
+    run_case(exe, root, args, input, None)
+}
+fn run_case(
+    exe: &Path,
+    root: &Path,
+    args: &[OsString],
+    input: Vec<u8>,
+    case: Option<&Path>,
+) -> io::Result<Output> {
+    let enabled = |name| case.is_some_and(|p| p.join(name).exists());
+    let merged = if enabled("merge") {
+        Some(fs::File::create(root.join("clitest-merged"))?)
+    } else {
+        None
+    };
+    let stdout = if let Some(f) = &merged {
+        Stdio::from(f.try_clone()?)
+    } else if enabled("stdout-dev-full") {
+        Stdio::from(fs::OpenOptions::new().write(true).open("/dev/full")?)
+    } else {
+        Stdio::piped()
+    };
+    let stderr = if let Some(f) = &merged {
+        Stdio::from(f.try_clone()?)
+    } else if enabled("stderr-dev-full") {
+        Stdio::from(fs::OpenOptions::new().write(true).open("/dev/full")?)
+    } else {
+        Stdio::piped()
+    };
     let mut child = Command::new(exe)
         .args(["-init", "clitest-empty-init"])
         .args(args)
@@ -80,8 +109,8 @@ fn run(exe: &Path, root: &Path, args: &[OsString], input: Vec<u8>) -> io::Result
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn()?;
     let mut stdin = child
         .stdin
@@ -91,7 +120,10 @@ fn run(exe: &Path, root: &Path, args: &[OsString], input: Vec<u8>) -> io::Result
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         r => r,
     });
-    let output = child.wait_with_output()?;
+    let mut output = child.wait_with_output()?;
+    if merged.is_some() {
+        output.stdout = fs::read(root.join("clitest-merged"))?;
+    }
     writer
         .join()
         .map_err(|_| io::Error::other("stdin writer panicked"))??;
@@ -298,7 +330,7 @@ fn one(case: &Path, mica: &Path, o2: &Path) -> Result<(), Box<dyn std::error::Er
     let or = Root::new(name, "o2")?;
     setup(case, &mr.0)?;
     setup(case, &or.0)?;
-    let actual = run(mica, &mr.0, &args, input.clone())?;
+    let actual = run_case(mica, &mr.0, &args, input.clone(), Some(case))?;
     let fixed = case.join("expect-mica");
     let (expected_out, expected_err, expected_code) = if fixed.exists() {
         (
@@ -309,7 +341,7 @@ fn one(case: &Path, mica: &Path, o2: &Path) -> Result<(), Box<dyn std::error::Er
                 .parse::<i32>()?,
         )
     } else {
-        let expected = run(o2, &or.0, &args, input)?;
+        let expected = run_case(o2, &or.0, &args, input, Some(case))?;
         if let Some(record) = env::var_os("CLITEST_RECORD_O2") {
             let dest = PathBuf::from(record).join(name);
             fs::create_dir_all(&dest)?;
@@ -329,8 +361,13 @@ fn one(case: &Path, mica: &Path, o2: &Path) -> Result<(), Box<dyn std::error::Er
     };
     compare(
         "stdout",
-        &normalize(&actual.stdout, &flags, false, false),
-        &normalize(&expected_out, &flags, !fixed.exists(), false),
+        &normalize(&actual.stdout, &flags, false, case.join("merge").exists()),
+        &normalize(
+            &expected_out,
+            &flags,
+            !fixed.exists(),
+            case.join("merge").exists(),
+        ),
     )?;
     compare(
         "stderr",

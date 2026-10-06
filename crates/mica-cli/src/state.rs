@@ -5,7 +5,8 @@ use crate::{
 };
 use std::{
     fs::File,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
+    sync::{Mutex, MutexGuard},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,48 +110,246 @@ impl Settings {
         }
     }
 }
+/// A FILE-like stream shared by all handles referring to the same destination.
+/// Unlike Rust Stdout, redirected stdout is fully buffered. shell.c:823-845.
+#[derive(Clone, Copy)]
+pub(crate) struct Stream(usize);
+enum Sink {
+    File(File),
+    #[cfg(not(unix))]
+    Stdout,
+    #[cfg(not(unix))]
+    Stderr,
+    Closed,
+}
+struct Buffer {
+    sink: Sink,
+    bytes: Vec<u8>,
+    block: usize,
+    line: bool,
+    unbuffered: bool,
+    owned_file: bool,
+}
+/// C stdio ignores ordinary write errors. Rust ignores SIGPIPE at startup, so
+/// X14 exits at the failing write, without diagnostics, cleanup, or more SQL.
+fn write_result(result: io::Result<()>) {
+    if result.is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe) {
+        std::process::exit(141);
+    }
+}
+impl Buffer {
+    fn emit(&mut self, bytes: &[u8]) {
+        write_result(match &mut self.sink {
+            Sink::File(f) => f.write_all(bytes),
+            #[cfg(not(unix))]
+            Sink::Stdout => io::stdout().write_all(bytes),
+            #[cfg(not(unix))]
+            Sink::Stderr => io::stderr().write_all(bytes),
+            Sink::Closed => Ok(()),
+        });
+    }
+    fn flush(&mut self) {
+        let bytes = std::mem::take(&mut self.bytes);
+        if !bytes.is_empty() {
+            self.emit(&bytes);
+        }
+        self.bytes = bytes;
+        self.bytes.clear();
+        // Raw File writes have no second Rust buffer.
+        #[cfg(not(unix))]
+        match self.sink {
+            Sink::Stdout => write_result(io::stdout().flush()),
+            Sink::Stderr => write_result(io::stderr().flush()),
+            _ => {}
+        }
+    }
+    fn write(&mut self, mut bytes: &[u8]) {
+        if self.unbuffered {
+            self.emit(bytes);
+            return;
+        }
+        while !bytes.is_empty() {
+            if self.bytes.len() == self.block {
+                self.flush();
+            }
+            let n = bytes.len().min(self.block - self.bytes.len());
+            let n = if self.line {
+                bytes[..n]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(n, |i| i + 1)
+            } else {
+                n
+            };
+            self.bytes.extend_from_slice(&bytes[..n]);
+            let newline = self.line && bytes.get(n - 1) == Some(&b'\n');
+            bytes = &bytes[n..];
+            if newline {
+                self.flush();
+            }
+        }
+        // O2/glibc can retain an exactly full buffer until the next write:
+        // SELECT printf('%4095s',''); SELECT nope; (4096-byte regular-file fd).
+    }
+}
+impl Buffer {
+    fn new(sink: Sink, line: bool, unbuffered: bool, owned_file: bool) -> Self {
+        #[cfg(unix)]
+        let block = {
+            use std::os::unix::fs::MetadataExt;
+            match &sink {
+                Sink::File(f) => f
+                    .metadata()
+                    .ok()
+                    .and_then(|m| usize::try_from(m.blksize()).ok()),
+                _ => None,
+            }
+            .filter(|&n| n > 0)
+            .unwrap_or(4096)
+        };
+        #[cfg(not(unix))]
+        let block = 4096;
+        Self {
+            sink,
+            bytes: Vec::new(),
+            block,
+            line,
+            unbuffered,
+            owned_file,
+        }
+    }
+    fn standard(stderr: bool) -> Self {
+        #[cfg(not(unix))]
+        let sink = if stderr { Sink::Stderr } else { Sink::Stdout };
+        #[cfg(unix)]
+        let sink = {
+            use std::os::fd::AsFd;
+            let fd = if stderr {
+                io::stderr().as_fd().try_clone_to_owned()
+            } else {
+                io::stdout().as_fd().try_clone_to_owned()
+            };
+            // A failed duplicate is an ordinary output error, ignored like a
+            // failed write. Do not fall back to Rust's differently buffered I/O.
+            fd.map(|fd| Sink::File(File::from(fd)))
+                .unwrap_or(Sink::Closed)
+        };
+        Self::new(sink, !stderr && io::stdout().is_terminal(), stderr, false)
+    }
+    fn close_file(&mut self) {
+        if self.owned_file {
+            self.flush();
+            self.sink = Sink::Closed;
+        }
+    }
+}
+// Index 0 is stdout and 1 is stderr. Retain files abandoned by X6 until exit,
+// just as C retains open FILEs after p->out alone has been reassigned.
+static STREAMS: Mutex<Vec<Buffer>> = Mutex::new(Vec::new());
+fn streams() -> MutexGuard<'static, Vec<Buffer>> {
+    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    if streams.is_empty() {
+        streams.push(Buffer::standard(false));
+        streams.push(Buffer::standard(true));
+    }
+    streams
+}
+impl Stream {
+    fn close_file(&mut self) {
+        if let Some(buffer) = streams().get_mut(self.0) {
+            buffer.close_file();
+        }
+    }
+}
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(buffer) = streams().get_mut(self.0) {
+            buffer.write(bytes);
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(buffer) = streams().get_mut(self.0) {
+            buffer.flush();
+        }
+        Ok(())
+    }
+}
+pub(crate) fn stdout() -> Stream {
+    Stream(0)
+}
+fn stderr() -> Stream {
+    Stream(1)
+}
+/// C exit flushes open streams even on early command-line returns.
+pub(crate) fn finish_output() {
+    for buffer in streams().iter_mut().rev() {
+        buffer.flush();
+    }
+}
 pub(crate) enum Target {
     Stdout,
     Stderr,
     File(File),
 }
 pub(crate) struct Output {
-    pub(crate) target: Target,
+    direct: Stream,
+    designated: Stream,
     pub(crate) name: Vec<u8>,
 }
 impl Default for Output {
     fn default() -> Self {
         Self {
-            target: Target::Stdout,
+            direct: stdout(),
+            designated: stdout(),
             name: Vec::new(),
         }
     }
 }
 impl Write for Output {
+    fn write_all(&mut self, b: &[u8]) -> io::Result<()> {
+        self.designated.write_all(b)
+    }
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        self.designated.write_fmt(args)
+    }
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        // shell.c's output helpers ignore stdio write errors. In particular,
-        // .output /dev/full must still allow .output stdout and later commands.
-        let _ = match &mut self.target {
-            Target::Stdout => io::stdout().write_all(b),
-            Target::Stderr => io::stderr().write_all(b),
-            Target::File(f) => f.write_all(b),
-        };
-        Ok(b.len())
+        self.designated.write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
-        let _ = match &mut self.target {
-            Target::Stdout => io::stdout().flush(),
-            Target::Stderr => io::stderr().flush(),
-            Target::File(f) => f.flush(),
-        };
-        Ok(())
+        self.designated.flush()
     }
 }
 impl Output {
-    /// shell.c:22999-23035: resetting always returns to stdout.
+    /// p->out, distinct from the designated oput* stream (shell.c:26629).
+    pub(crate) fn direct(&mut self) -> &mut Stream {
+        &mut self.direct
+    }
+    pub(crate) fn read_pipe_refused(&mut self) {
+        self.direct = stdout();
+    }
+    pub(crate) fn redirect(&mut self, target: Target) {
+        let stream = match target {
+            Target::Stdout => stdout(),
+            Target::Stderr => stderr(),
+            Target::File(f) => {
+                let mut s = streams();
+                // Reclaim closed tail slots; abandoned X6 files stay in opening order.
+                while s.last().is_some_and(|b| matches!(b.sink, Sink::Closed)) {
+                    s.pop();
+                }
+                let stream = Stream(s.len());
+                s.push(Buffer::new(Sink::File(f), false, false, true));
+                stream
+            }
+        };
+        self.direct = stream;
+        self.designated = stream;
+    }
+    /// shell.c:22502,22999-23035: close only p->out files, never fflush stdout.
     pub(crate) fn reset(&mut self) -> io::Result<()> {
-        self.flush()?;
-        self.target = Target::Stdout;
+        self.direct.close_file();
+        self.redirect(Target::Stdout);
         self.name.clear();
         Ok(())
     }
@@ -269,7 +468,7 @@ pub(crate) fn set_prompt(p: &mut [u8; 20], b: &[u8]) {
     p[n] = 0;
 }
 pub(crate) fn diagnostic(parts: &[&[u8]]) -> io::Result<()> {
-    let mut err = io::stderr().lock();
+    let mut err = stderr();
     for p in parts {
         err.write_all(p)?;
     }

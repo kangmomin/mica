@@ -1,6 +1,6 @@
 //! Streaming shell_callback and exec_prepared_stmt, shell.c:19232-19619,20821-20898.
 use crate::{
-    state::{Mode, Settings},
+    state::{Mode, Output, Settings},
     text,
 };
 use mica_engine::{Error, Statement, Step};
@@ -33,7 +33,7 @@ impl<V: Vfs> Rows for Statement<'_, V> {
 pub(crate) fn statement(
     stmt: &mut dyn Rows,
     settings: &mut Settings,
-    out: &mut dyn Write,
+    out: &mut Output,
 ) -> io::Result<Option<Error>> {
     if settings.mode.columnar() {
         return crate::columnar::statement(stmt, settings, out);
@@ -65,7 +65,7 @@ pub(crate) fn statement(
         match settings.mode {
             Mode::Json => out.write_all(b"]\n")?,
             Mode::Count => writeln!(
-                io::stdout(),
+                crate::state::stdout(),
                 "{count} row{}",
                 if count == 1 { "" } else { "s" }
             )?,
@@ -108,10 +108,14 @@ fn typed(out: &mut dyn Write, v: ValueRef<'_>, mode: Mode) -> io::Result<()> {
         }
     }
 }
-fn delimited(s: &Settings, out: &mut dyn Write, values: &[ValueRef<'_>]) -> io::Result<()> {
+fn delimited(s: &Settings, out: &mut Output, values: &[ValueRef<'_>]) -> io::Result<()> {
     for (i, &v) in values.iter().enumerate() {
         if i > 0 {
-            out.write_all(&s.col_sep)?;
+            if s.mode == Mode::Quote {
+                out.direct().write_all(&s.col_sep)?;
+            } else {
+                out.write_all(&s.col_sep)?;
+            }
         }
         let b = text::plain(v, &s.null);
         match s.mode {
@@ -130,7 +134,11 @@ fn delimited(s: &Settings, out: &mut dyn Write, values: &[ValueRef<'_>]) -> io::
             _ => out.write_all(&b)?,
         }
     }
-    out.write_all(&s.row_sep)
+    if s.mode == Mode::Quote {
+        out.direct().write_all(&s.row_sep)
+    } else {
+        out.write_all(&s.row_sep)
+    }
 }
 fn html_row(
     s: &Settings,
@@ -148,7 +156,7 @@ fn html_row(
 }
 fn callback(
     s: &Settings,
-    out: &mut dyn Write,
+    out: &mut Output,
     names: &[Vec<u8>],
     row: &[ValueRef<'_>],
     count: u64,
@@ -197,7 +205,8 @@ fn callback(
             out.write_all(b");\n")
         }
         Mode::Json => {
-            out.write_all(if count == 0 { b"[{" } else { b",\n{" })?;
+            out.direct()
+                .write_all(if count == 0 { b"[{" } else { b",\n{" })?;
             for (i, (n, &v)) in names.iter().zip(row).enumerate() {
                 if i > 0 {
                     out.write_all(b",")?;
@@ -209,6 +218,10 @@ fn callback(
             out.write_all(b"}")
         }
         _ => {
+            // setBinaryMode/setTextMode(p->out,1), shell.c:19439,19452.
+            if s.mode == Mode::Csv {
+                out.direct().flush()?;
+            }
             if count == 0 && s.headers {
                 let mut header = Vec::new();
                 for n in names {
@@ -224,7 +237,11 @@ fn callback(
                 html_row(s, out, row, false)
             } else {
                 delimited(s, out, row)
+            }?;
+            if s.mode == Mode::Csv {
+                out.direct().flush()?;
             }
+            Ok(())
         }
     }
 }
