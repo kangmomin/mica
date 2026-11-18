@@ -1,0 +1,29 @@
+[package]
+name = "mica-oracle"
+description = "O2 (SQLite 3.45.1 from the pinned amalgamation) for harnesses: FFI bindings and an O2-backed sqllogictest runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "o2-slt"
+path = "src/bin/o2-slt.rs"
+
+[[bin]]
+name = "o2-valuediff"
+path = "src/bin/o2-valuediff.rs"
+
+[dependencies]
+mica-slt = { path = "../mica-slt" }
+mica-types = { path = "../mica-types" }
+
+# The one workspace crate with `unsafe` (FFI to O2, plan §4 D4), so it does not take the workspace's lints.
+[lints.rust]
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

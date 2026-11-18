@@ -1,0 +1,16 @@
+[package]
+name = "mica-engine"
+description = "SQL engine of Mica: catalog, binder, planner, executor and the public connection API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mica-sql = { path = "../mica-sql" }
+mica-storage = { path = "../mica-storage" }
+mica-types = { path = "../mica-types" }
+
+[lints]
+workspace = true

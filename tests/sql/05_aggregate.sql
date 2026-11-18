@@ -1,0 +1,17 @@
+CREATE TABLE s(g, v);
+INSERT INTO s VALUES ('a', 1), ('a', 2), ('b', 3.5), ('b', NULL), ('c', NULL), ('a', 2);
+SELECT count(*), count(v), sum(v), total(v), avg(v), min(v), max(v) FROM s;
+SELECT g, count(*), count(v), sum(v), total(v), avg(v), min(v), max(v) FROM s GROUP BY g ORDER BY g;
+SELECT g, sum(v) FROM s GROUP BY g HAVING sum(v) > 2 ORDER BY g;
+SELECT count(DISTINCT v), sum(DISTINCT v), group_concat(DISTINCT v) FROM s;
+SELECT group_concat(g), group_concat(g, '-') FROM s;
+SELECT count(*), sum(v), total(v), avg(v), min(v), max(v), group_concat(v) FROM s WHERE 0;
+SELECT g, count(*) FROM s WHERE v IS NULL GROUP BY g ORDER BY g;
+SELECT sum(9223372036854775807), sum(1.5), total(1);
+CREATE TABLE big(x);
+INSERT INTO big VALUES (9223372036854775807), (1);
+SELECT sum(x) FROM big;
+SELECT total(x) FROM big;
+SELECT max(g), min(g) FROM s;
+SELECT g, max(v), min(v) FROM s GROUP BY g ORDER BY 1 DESC;
+SELECT count(*) FROM s GROUP BY g ORDER BY count(*) DESC, g;

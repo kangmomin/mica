@@ -1,0 +1,14 @@
+SELECT length('héllo'), length(x'0102'), length(NULL), length(123), length(1.5);
+SELECT lower('ÀBC'), upper('abc'), upper('straße'), lower(NULL);
+SELECT substr('hello', 2), substr('hello', 2, 3), substr('hello', -3), substr('hello', -3, 2), substr('hello', 0, 2), substr('hello', 10), substr(x'010203', 2, 1), substring('abc', 2);
+SELECT instr('hello', 'l'), instr('hello', 'z'), instr(NULL, 'a'), instr(x'0102', x'02');
+SELECT replace('aaa', 'a', 'bb'), replace('abc', '', 'x'), replace('abc', 'b', NULL);
+SELECT trim('  x  '), ltrim('  x  '), rtrim('  x  '), trim('xxaxx', 'x'), ltrim('abc', 'ab'), rtrim('abc', 'c');
+SELECT hex('abc'), hex(x'00ff'), hex(12), hex(NULL), quote('it''s'), quote(1.5), quote(NULL), quote(x'01'), quote(7);
+SELECT coalesce(NULL, NULL, 3), coalesce(NULL, 'a'), ifnull(NULL, 2), ifnull(1, 2), nullif(1, 1), nullif(1, 2), iif(1, 'y', 'n'), iif(0, 'y', 'n');
+SELECT typeof(1), typeof(1.0), typeof('1'), typeof(x'01'), typeof(NULL), typeof(1 + 1.0);
+SELECT max(1, 2, 3), min(1, 2, 3), max('a', 1), min(NULL, 1), max(1, 'b', x'00');
+SELECT round(2.5), round(-2.5), round(1.2345, 2), round(1.5, 0), round(NULL), round('3.7'), round(12345.6789, -1);
+SELECT sign(-3), sign(0), sign(2.5), sign('x'), sign(NULL);
+SELECT char(72, 105), unicode('A'), unicode(''), zeroblob(3), hex(zeroblob(2));
+SELECT like('a%', 'abc'), glob('a*', 'abc');

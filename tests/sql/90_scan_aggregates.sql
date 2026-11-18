@@ -1,0 +1,25 @@
+-- Single-table scans: storage classes, collation, NULLs and aggregate state.
+CREATE TABLE t(a INTEGER PRIMARY KEY, b, c TEXT COLLATE NOCASE, r REAL);
+INSERT INTO t VALUES(1,1,'alpha',1),(2,NULL,'BETA',2),(3,3,'beta',NULL),(4,4,NULL,4),(5,'5','Gamma',5),(6,X'36','zeta',6);
+SELECT count(*), count(b), sum(b), total(b), avg(b), min(c), max(c), group_concat(c) FROM t;
+SELECT sum(b), max(c), count(*) FROM t WHERE a%2=1;
+SELECT b, typeof(b), r, typeof(r) FROM t WHERE c='BETA';
+SELECT c AS label FROM t WHERE label>'beta' ORDER BY label;
+SELECT a, min(c), max(r) FROM t;
+SELECT count(*), sum(b), total(b), avg(b), min(b), max(b), group_concat(c) FROM t WHERE b IS NULL;
+SELECT count(*), sum(b), total(b), avg(b), min(b), max(b), group_concat(c) FROM t WHERE a<0;
+SELECT count(*) FILTER (WHERE b IS NOT NULL), sum(b) FILTER (WHERE a%2=1), group_concat(c,CASE WHEN a=3 THEN NULL ELSE ':' END) FROM t;
+SELECT sum(b) AS s FROM t HAVING s>0;
+SELECT sum(b) FROM t HAVING count(*)<0;
+CREATE TABLE empty(a,b);
+SELECT count(*),count(a),sum(a),total(a),avg(a),min(a),max(a),group_concat(b) FROM empty;
+INSERT INTO empty VALUES(NULL,NULL),(NULL,NULL);
+SELECT count(*),count(a),sum(a),total(a),avg(a),min(a),max(a),group_concat(b) FROM empty;
+CREATE TABLE overflow(a);
+INSERT INTO overflow VALUES(9223372036854775807),(1);
+SELECT sum(a) FROM overflow;
+SELECT total(a), avg(a) FROM overflow;
+CREATE TEMP TABLE temp_scan(a REAL DEFAULT 3, b TEXT COLLATE RTRIM);
+INSERT INTO temp_scan(b) VALUES('x '),('y');
+SELECT a,typeof(a),b FROM temp_scan WHERE b='x';
+SELECT count(*),sum(a),max(b) FROM temp_scan;

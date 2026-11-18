@@ -1,0 +1,8 @@
+/target
+/.oracles
+/web/node_modules
+/web/pkg
+*.db
+*.db-wal
+*.db-shm
+*.db-journal

@@ -1,0 +1,16 @@
+CREATE TABLE g(k TEXT COLLATE NOCASE, v, label);
+INSERT INTO g VALUES('a',2,'first'),('A',1,'small'),('b',NULL,'nil'),('a',2,'tie'),('b',3,'large');
+SELECT k, label, sum(v) FROM g GROUP BY k ORDER BY k;
+SELECT k, label, max(v) FROM g GROUP BY k ORDER BY k;
+SELECT label, min(v), max(v) FROM g;
+SELECT label, max(v), min(v) FROM g;
+SELECT lower(k) AS group_key, count(*) AS n FROM g GROUP BY group_key HAVING n > 1 ORDER BY n DESC, group_key;
+SELECT count(DISTINCT k), group_concat(DISTINCT k) FROM g;
+SELECT group_concat(label ORDER BY v DESC, label), sum(v) FILTER (WHERE k='a') FROM g;
+SELECT k, sum(v) FROM g WHERE 0;
+SELECT count(*), sum(v), total(v) FROM g WHERE 0;
+SELECT CASE WHEN 0 THEN abs(-9223372036854775808) ELSE 7 END, coalesce(2,abs(-9223372036854775808));
+SELECT k FROM g WHERE k IN (SELECT k FROM g WHERE v=1) ORDER BY rowid;
+CREATE TABLE one(v INTEGER);
+INSERT INTO one VALUES(2),(NULL);
+SELECT '2' IN one, 3 NOT IN one, NULL IN one;

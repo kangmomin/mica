@@ -1,0 +1,18 @@
+[package]
+name = "mica-storage"
+description = "VFS abstraction, transactional pager and B-trees in the SQLite 3 file format"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Exposes the executable storage contracts (`contract` module) to other crates' tests.
+contract = []
+
+[dependencies]
+mica-types = { path = "../mica-types" }
+
+[lints]
+workspace = true

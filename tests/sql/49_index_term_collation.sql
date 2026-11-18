@@ -1,0 +1,38 @@
+-- An index term's collation is a COLLATE at the top of the term, else the column's own collation,
+-- else BINARY; a COLLATE nested inside an expression does not count (sqlite3.c:124799-124812).
+CREATE TABLE t(a);
+CREATE UNIQUE INDEX i ON t((a COLLATE nocase) || '');
+INSERT INTO t VALUES('x');
+INSERT INTO t VALUES('X');
+SELECT count(*) FROM t;
+CREATE UNIQUE INDEX j ON t((a COLLATE nocase));
+CREATE TABLE u(b TEXT COLLATE nocase);
+CREATE UNIQUE INDEX k ON u(b || '');
+INSERT INTO u VALUES('y'),('Y');
+SELECT count(*) FROM u;
+CREATE UNIQUE INDEX k2 ON u(+b);
+CREATE UNIQUE INDEX k3 ON u((b));
+SELECT b FROM u WHERE b || '' = 'Y' ORDER BY b;
+SELECT b FROM u WHERE +b = 'Y' ORDER BY b;
+SELECT a FROM t WHERE (a COLLATE nocase) || '' = 'X' ORDER BY a;
+SELECT a FROM t WHERE a || '' = 'X';
+SELECT a FROM t ORDER BY (a COLLATE nocase) || '', a;
+CREATE TABLE t(a TEXT COLLATE nocase, b, c INTEGER PRIMARY KEY);
+CREATE INDEX i1 ON t(a, b COLLATE rtrim DESC, c, a||b, b COLLATE "NoCase");
+PRAGMA index_xinfo(i1);
+PRAGMA index_info(i1);
+CREATE UNIQUE INDEX i2 ON t(b) WHERE b > 0;
+PRAGMA index_xinfo(i2);
+CREATE TABLE u(x UNIQUE, y, PRIMARY KEY(y, x));
+PRAGMA index_list(u);
+PRAGMA index_xinfo(sqlite_autoindex_u_1);
+PRAGMA index_xinfo(sqlite_autoindex_u_2);
+PRAGMA index_xinfo(nosuch);
+PRAGMA index_xinfo(t);
+PRAGMA main.index_xinfo(i1);
+PRAGMA temp.index_xinfo(i1);
+PRAGMA index_xinfo;
+CREATE TEMP TABLE w(q COLLATE rtrim);
+CREATE INDEX wi ON w(q, (q COLLATE nocase), +q);
+PRAGMA index_xinfo(wi);
+PRAGMA temp.index_xinfo(wi);

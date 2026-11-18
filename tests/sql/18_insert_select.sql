@@ -1,0 +1,14 @@
+CREATE TABLE src(a, b);
+INSERT INTO src VALUES (1, 'a'), (2, 'b'), (3, 'c');
+CREATE TABLE dst(x INTEGER PRIMARY KEY, y TEXT, z DEFAULT 'zz');
+INSERT INTO dst(y) SELECT b FROM src ORDER BY a DESC;
+SELECT * FROM dst ORDER BY x;
+INSERT INTO dst SELECT a + 10, b, a FROM src WHERE a > 1;
+SELECT * FROM dst ORDER BY x;
+INSERT INTO dst DEFAULT VALUES;
+SELECT * FROM dst ORDER BY x;
+INSERT INTO src SELECT a + 3, b || b FROM src;
+SELECT * FROM src ORDER BY a;
+CREATE TABLE copy AS SELECT a, b AS bee FROM src WHERE a < 3;
+SELECT * FROM copy ORDER BY a;
+SELECT sql FROM sqlite_schema WHERE name = 'copy';
