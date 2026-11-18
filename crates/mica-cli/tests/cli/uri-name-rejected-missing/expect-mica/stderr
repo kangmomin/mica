@@ -1,0 +1,1 @@
+Error: unable to open database "file:missing.db?mode=rw": URI filenames are not supported by mica

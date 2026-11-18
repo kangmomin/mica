@@ -1,0 +1,5 @@
+CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT);
+INSERT INTO t DEFAULT VALUES;
+.schema
+.schema --nosys
+.schema --nosys sqlite%

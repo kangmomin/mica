@@ -1,0 +1,3 @@
+--
+:memory:
+SELECT 7;

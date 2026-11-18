@@ -1,0 +1,2 @@
+CREATE TABLE t(rowid,a); INSERT INTO t(_rowid_,rowid,a) VALUES(7,1,2); CREATE TABLE d(id INTEGER PRIMARY KEY DESC,x); INSERT INTO d(rowid,id,x) VALUES(9,2,3); CREATE TABLE p(id INTEGER PRIMARY KEY,x); INSERT INTO p VALUES(10,3); CREATE TABLE n(rowid,_rowid_,oid); INSERT INTO n VALUES(1,2,3);
+.dump --preserve-rowids

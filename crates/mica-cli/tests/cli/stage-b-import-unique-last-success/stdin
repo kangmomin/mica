@@ -1,0 +1,4 @@
+CREATE TABLE t(x UNIQUE);
+.bail on
+.import --csv f.csv t
+SELECT x FROM t;

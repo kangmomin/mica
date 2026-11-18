@@ -1,0 +1,1 @@
+SELECT printf('%4095s',''); SELECT abs(-9223372036854775808);

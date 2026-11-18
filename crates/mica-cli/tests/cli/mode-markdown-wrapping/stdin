@@ -1,0 +1,15 @@
+.mode markdown
+SELECT 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' AS long;
+.mode markdown --wrap 0
+SELECT 'abcdef' AS abc;
+.mode markdown --wrap 1
+SELECT 'abc' AS abc;
+.mode markdown --wrap 2 --ww
+SELECT 'ab cd ef' AS abc;
+.width -4 3
+SELECT 'abcdef' AS abc,'x
+q' AS b UNION ALL SELECT 'z','';
+.mode markdown --wrap 8 --quote
+.width
+SELECT char(9)||'x'||char(13,10)||'y'||char(1)||'z' AS a, X'00ff' AS b;
+.show

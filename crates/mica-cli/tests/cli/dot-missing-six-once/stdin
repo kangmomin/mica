@@ -1,0 +1,8 @@
+.once f
+.breakpoint
+.print x
+.once g
+.w
+.print y
+.binary maybe
+.crnl maybe

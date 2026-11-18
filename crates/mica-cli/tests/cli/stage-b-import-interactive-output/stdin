@@ -1,0 +1,4 @@
+.output result
+.import --csv f.csv t
+.output stdout
+SELECT 9;

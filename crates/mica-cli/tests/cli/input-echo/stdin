@@ -1,0 +1,12 @@
+.echo on
+-- hello
+
+  SELECT
+1+
+2;
+/* comment */
+.print done
+.output out
+ SELECT 4;
+.output stdout
+SELECT 5;

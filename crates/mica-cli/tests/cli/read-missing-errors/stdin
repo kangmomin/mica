@@ -1,0 +1,3 @@
+.read missing
+.read error.sql
+SELECT 9;

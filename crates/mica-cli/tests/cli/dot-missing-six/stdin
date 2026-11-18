@@ -1,0 +1,19 @@
+.mode column
+.w 3
+SELECT 'abcdef' AS a;
+.show
+.wh 4
+.whe
+.wi 2
+SELECT 'abcdef' AS a;
+.bin on
+.binary
+.bre
+.breakpoint x
+.crnl
+.crnl off
+.crn on
+.selecttrace 1
+.treetrace
+.wheretrace 7
+.print end

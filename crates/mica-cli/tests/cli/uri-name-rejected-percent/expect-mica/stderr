@@ -1,0 +1,1 @@
+Error: unable to open database "file:space%20name.db?mode=rwc": URI filenames are not supported by mica

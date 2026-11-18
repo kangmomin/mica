@@ -1,0 +1,2 @@
+.separator "" ""
+SELECT 1,2; SELECT 3,4;

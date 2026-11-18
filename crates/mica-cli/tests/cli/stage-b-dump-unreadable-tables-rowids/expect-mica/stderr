@@ -1,0 +1,2 @@
+Error: .dump cannot read table "wr": unsupported table wr: unsupported syntax: STRICT/WITHOUT ROWID
+Error: .dump cannot read table "gen": unsupported table gen: unsupported syntax: generated columns

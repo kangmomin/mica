@@ -1,0 +1,2 @@
+CREATE TABLE "t'x"("a""b"); INSERT INTO "t'x" VALUES(1);
+.dump --preserve-rowids

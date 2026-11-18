@@ -1,0 +1,4 @@
+.import --csv  f.csv temp.t
+.mode quote
+SELECT * FROM "temp.t";
+.schema

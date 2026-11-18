@@ -1,0 +1,4 @@
+CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT,x); INSERT INTO t(x) VALUES(1),(2); DELETE FROM t WHERE id=2;
+.dump
+.dump --data-only
+.dump --nosys

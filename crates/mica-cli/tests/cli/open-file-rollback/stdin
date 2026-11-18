@@ -1,0 +1,11 @@
+.open state.db
+CREATE TABLE t(x);
+INSERT INTO t VALUES(1);
+BEGIN;
+INSERT INTO t VALUES(2);
+CREATE TEMP TABLE local(x);
+.open :memory:
+.open state.db
+SELECT * FROM t;
+.tables
+.open :memory:

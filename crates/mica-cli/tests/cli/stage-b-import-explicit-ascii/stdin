@@ -1,0 +1,4 @@
+.import --ascii f.csv t
+.mode quote
+SELECT * FROM t;
+.schema t

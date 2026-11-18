@@ -1,0 +1,2 @@
+.import --csv f.csv t extra
+SELECT 9;

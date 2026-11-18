@@ -1,0 +1,4 @@
+-bail
+-init
+init.sql
+:memory:

@@ -1,0 +1,4 @@
+CREATE TABLE t(x);
+.open --readonly other.db
+.tables
+.databases

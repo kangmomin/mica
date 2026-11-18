@@ -1,0 +1,3 @@
+Error: .dump cannot read table "t": non-UTF-8 stored schema is not supported by mica
+Error: .dump cannot read table "t": non-UTF-8 stored schema is not supported by mica
+Error: .dump cannot read table "t": non-UTF-8 stored schema is not supported by mica

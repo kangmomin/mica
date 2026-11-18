@@ -1,0 +1,4 @@
+CREATE TABLE alpha(x TEXT,y); INSERT INTO alpha VALUES('hi',1),('quote''s',1.5),(char(65,0,66),x'00ff'),(char(10)||'\n'||char(13),NULL); CREATE INDEX i ON alpha(x); CREATE VIEW v AS SELECT x FROM alpha; CREATE TRIGGER tr AFTER INSERT ON alpha BEGIN SELECT 1; END;
+BEGIN; INSERT INTO alpha VALUES('extra',8);
+.dump alpha
+ROLLBACK; SELECT count(*) FROM alpha;

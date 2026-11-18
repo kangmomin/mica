@@ -1,0 +1,6 @@
+Enter ".help" for usage hints.
+mica> (x1.> (x2.> 1
+mica> '  .> a
+b
+mica> /* .> 1
+mica> 

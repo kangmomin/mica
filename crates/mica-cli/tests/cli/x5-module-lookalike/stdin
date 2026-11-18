@@ -1,0 +1,4 @@
+CREATE TABLE t(x TEXT DEFAULT '
+/* json_each("key",value,type,atom,id,parent,fullkey,path) */;
+');
+.schema %

@@ -1,0 +1,8 @@
+CREATE TABLE alpha(x UNIQUE); CREATE TABLE bbbbbbb(y); CREATE TABLE cc(z); CREATE VIEW v AS SELECT x AS "select",x AS "two words" FROM alpha; CREATE TEMP TABLE Test(t); CREATE INDEX ix ON bbbbbbb(y);
+.tables
+.tables a% extra ignored
+.tables temp.%
+.tables Test
+.indexes
+.indices a%
+.indexes a b

@@ -1,0 +1,4 @@
+CREATE TEMP TABLE "Test"(x); CREATE TEMP VIEW vv AS SELECT x FROM Test;
+.schema temp.Test
+.schema temp.test
+.schema temp.vv

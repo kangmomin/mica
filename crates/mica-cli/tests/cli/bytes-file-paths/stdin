@@ -1,0 +1,5 @@
+.read "input\xff.sql"
+.output "out\xfe"
+.print "bytes\xff"
+.show
+.output stdout

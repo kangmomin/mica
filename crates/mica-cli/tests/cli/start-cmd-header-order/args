@@ -1,0 +1,5 @@
+-header
+-cmd
+SELECT 1 AS x;
+-noheader
+:memory:

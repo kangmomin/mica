@@ -1,0 +1,4 @@
+CREATE VIEW vcte AS WITH c AS (SELECT x FROM t) SELECT * FROM c;
+CREATE VIEW vwr AS SELECT * FROM wr;
+CREATE VIEW vg AS SELECT value FROM generate_series(1,3);
+CREATE VIRTUAL TABLE v USING generate_series;

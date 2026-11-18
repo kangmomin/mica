@@ -307,6 +307,35 @@ pub struct Insert {
     pub alias: Option<Name>,
     pub columns: Vec<Name>,
     pub source: InsertSource,
+    /// Ordered conflict handlers; an empty list is an ordinary INSERT.
+    pub upsert: Vec<Upsert>,
+}
+/// One ON CONFLICT clause (sqlite3.c:175166–175192).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upsert {
+    pub target: Option<UpsertTarget>,
+    pub action: UpsertAction,
+    /// Syntax observed before constant folding, restricted to target WHERE.
+    pub target_where_has_parameter: bool,
+    pub target_where_has_subquery: bool,
+    /// Syntax observed before folding across SET RHS and DO UPDATE WHERE.
+    pub do_update_has_subquery: bool,
+    pub do_update_has_row_value: bool,
+}
+/// Conflict key expressions and an optional partial-index predicate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpsertTarget {
+    pub terms: Vec<OrderingTerm>,
+    pub where_clause: Option<Expr>,
+}
+/// The action taken for the candidate that hits a covered constraint.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpsertAction {
+    DoNothing,
+    DoUpdate {
+        assignments: Vec<Assignment>,
+        where_clause: Option<Expr>,
+    },
 }
 /// VALUES and SELECT share the Select representation; DEFAULT VALUES has no query.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,0 +1,6 @@
+.mode qbox --wrap 4 --ww
+.mode
+.mode
+.mode insert foo
+.mode
+SELECT 1;

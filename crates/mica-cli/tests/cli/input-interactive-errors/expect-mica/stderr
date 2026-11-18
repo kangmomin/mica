@@ -1,0 +1,8 @@
+Parse error: no such column: nope
+  SELECT nope;
+         ^--- error here
+Parse error: no such column: no_such_column
+  SELECT 1,2,3,4,5,6,7,8,no_such_column;
+                         ^--- error here
+Parse error: no such table: nosuch
+Runtime error: UNIQUE constraint failed: t.x (19)

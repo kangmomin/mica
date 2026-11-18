@@ -1,0 +1,4 @@
+.mode --wrap 2 --ww qbox
+.show
+.mode qbox --wrap 2 --ww
+.show

@@ -1,0 +1,3 @@
+.dump t
+.dump --data-only t
+.dump --preserve-rowids t

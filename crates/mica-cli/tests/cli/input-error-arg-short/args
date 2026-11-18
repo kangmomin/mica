@@ -1,0 +1,3 @@
+:memory:
+SELECT nope;
+SELECT 7;

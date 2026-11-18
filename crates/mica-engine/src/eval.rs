@@ -23,6 +23,8 @@ pub(crate) struct Evaluator<'a, V: Vfs> {
     pub ignore_trigger: bool,
     pub change_count: i64,
     pub read_only: bool,
+    /// UPSERT conflict targets resolve nested queries without scalar code generation.
+    pub resolution_only: bool,
     pub subqueries: Vec<crate::query::CachedSubquery>,
     pub descriptions: Vec<crate::query::QueryDescription>,
     pub read_tables: Vec<(crate::catalog::Schema, u32)>,

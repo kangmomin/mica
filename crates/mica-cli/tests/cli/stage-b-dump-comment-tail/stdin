@@ -1,0 +1,4 @@
+CREATE TABLE t(x -- hi
+); CREATE VIEW v AS SELECT x FROM t -- tail
+;
+.dump

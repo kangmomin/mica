@@ -1,0 +1,7 @@
+.headers maybe
+.echo yes
+.changes 2xx
+.bail no
+.headers 0x10
+SELECT 1 AS x;
+.show

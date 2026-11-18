@@ -1,0 +1,2 @@
+.import --csv -v f.csv t
+.schema t

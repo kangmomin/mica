@@ -1,0 +1,4 @@
+.mode quote
+SELECT 1, 'x', 2; SELECT abs(-9223372036854775808);
+.mode insert t
+SELECT 'x'||char(10)||'y'; SELECT abs(-9223372036854775808);

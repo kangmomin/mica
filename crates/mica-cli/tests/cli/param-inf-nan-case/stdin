@@ -1,0 +1,2 @@
+.mode quote
+SELECT :inf,:Inf,:iNf,:INf,:inF,:InF,:iNF,:INF,:nan,:Nan,:nAn,:NAn,:naN,:NaN,:nAN,:NAN,@inf,@Inf,@iNf,@INf,@inF,@InF,@iNF,@INF,@nan,@Nan,@nAn,@NAn,@naN,@NaN,@nAN,@NAN,$inf,$Inf,$iNf,$INf,$inF,$InF,$iNF,$INF,$nan,$Nan,$nAn,$NAn,$naN,$NaN,$nAN,$NAN, :inff, @_INF, ?1;

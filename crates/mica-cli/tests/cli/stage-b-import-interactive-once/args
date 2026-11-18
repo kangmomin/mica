@@ -1,0 +1,5 @@
+-batch
+-interactive
+-cmd
+.prompt "P> " "C> "
+:memory:

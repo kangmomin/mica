@@ -1,0 +1,2 @@
+.mode quote
+SELECT char(10);

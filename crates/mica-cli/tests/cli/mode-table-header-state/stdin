@@ -1,0 +1,3 @@
+.mode table
+.mode list
+SELECT 1 AS a;

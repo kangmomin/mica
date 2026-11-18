@@ -1,0 +1,2 @@
+.import --skip
+SELECT 9;

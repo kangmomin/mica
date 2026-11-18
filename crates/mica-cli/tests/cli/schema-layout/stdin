@@ -1,0 +1,10 @@
+CREATE TABLE "한글"(x);
+CREATE TABLE "中"(x);
+CREATE TABLE "😀"(x);
+CREATE TABLE "averylongtablenameabcdefghijklmnop"(x);
+CREATE TABLE "z"(x);
+CREATE TABLE "a"(x);
+CREATE TABLE "b"(x);
+CREATE TABLE "cc"(x);
+CREATE TABLE "ee"(x);
+.tables

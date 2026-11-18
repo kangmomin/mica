@@ -1,0 +1,5 @@
+CREATE TABLE t(a,b);
+.import --csv --skip 2 f.csv t
+.mode quote
+SELECT * FROM "t";
+.schema

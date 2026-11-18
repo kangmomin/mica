@@ -1,0 +1,8 @@
+.mode
+.mode bad
+.mode list t --bad
+.mode list t extra
+.nullvalue
+.headers
+.timer
+.show x

@@ -1,0 +1,4 @@
+Error: unable to open database "file:x.db": URI filenames are not supported by mica
+Notice: using substitute in-memory database instead of "file:x.db"
+Error: unable to open database "file:literal.db": URI filenames are not supported by mica
+Notice: using substitute in-memory database instead of "file:literal.db"

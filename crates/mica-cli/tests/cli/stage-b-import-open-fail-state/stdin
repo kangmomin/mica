@@ -1,0 +1,4 @@
+.mode csv
+.import missing.csv t
+.show
+SELECT 1,2;

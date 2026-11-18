@@ -3,7 +3,7 @@
 //! All clock and local-time access goes through `FunctionContext`.
 use crate::{
     Result, Value,
-    convert::{format_float, parse_real, text_bytes},
+    convert::{c_cast_f64_to_i64, format_float, parse_real, text_bytes},
     functions::{FunctionContext, error, too_big},
 };
 
@@ -48,13 +48,6 @@ const MAX_JD: i64 = 464_269_060_799_999;
 // including on wasm. Upper bounds are exclusive: i64::MAX as f64 is 2^63.
 // Observable cast sites include computeJD (sqlite3.c:24383), modifier remainders
 // (25044-25053) and the time/datetime character extraction (25229,25282).
-fn c_cast_f64_to_i64(value: f64) -> i64 {
-    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
-        value as i64
-    } else {
-        i64::MIN
-    }
-}
 fn c_cast_f64_to_i32(value: f64) -> i32 {
     if (-2_147_483_648.0..2_147_483_648.0).contains(&value) {
         value as i32

@@ -30,6 +30,22 @@ fn argument_text(expr: &Expr) -> String {
     }
 }
 
+impl<V: Vfs> crate::ConnectionState<V> {
+    /// These flag setters take effect at preparation, not OP_Expire execution
+    /// (sqlite3.c:138823–138861). Re-description on step/reset must not replay them.
+    pub(crate) fn prepare_upsert_flags(&mut self, pragma: &Pragma) {
+        let flag = match pragma.name.name.value.to_ascii_lowercase().as_str() {
+            "ignore_check_constraints" => &mut self.upsert_ignore_checks,
+            "count_changes" => &mut self.upsert_count_changes,
+            _ => return,
+        };
+        let Some(value) = &pragma.value else {
+            return;
+        };
+        *flag = get_boolean(&argument_text(value));
+    }
+}
+
 /// sqlite3GetInt32 / sqlite3Atoi, sqlite3.c:35467-35530. Leading zeroes do
 /// not consume the digit budget; a sign disables the hexadecimal branch.
 fn get_int32(text: &str) -> Option<i32> {
@@ -260,7 +276,18 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                 }
             }
+            "ignore_check_constraints" | "count_changes" => {}
             "journal_mode" => {
+                // SQLite's prefix decoder, sqlite3.c:138408–138415 and
+                // 137974–137977: precisely o/of/off request OFF. The marker
+                // is sticky; keep this PRAGMA's existing result unchanged.
+                if !describe
+                    && argument
+                        .as_deref()
+                        .is_some_and(|s| ["o", "of", "off"].iter().any(|off| catalog::same(s, off)))
+                {
+                    self.state.upsert_journal_off = true;
+                }
                 if argument
                     .as_deref()
                     .is_some_and(|mode| catalog::same(mode, "wal"))

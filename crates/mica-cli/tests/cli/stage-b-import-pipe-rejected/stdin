@@ -1,0 +1,2 @@
+.import --csv "|touch ran.txt" t
+SELECT count(*) FROM sqlite_schema;

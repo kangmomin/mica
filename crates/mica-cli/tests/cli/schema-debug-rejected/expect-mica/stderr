@@ -1,0 +1,2 @@
+Error: .schema --debug is not supported by mica
+Unknown option: "--bogus"

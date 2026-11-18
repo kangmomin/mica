@@ -1,0 +1,3 @@
+CREATE TABLE t(x UNIQUE ON CONFLICT ROLLBACK); BEGIN;
+.import --csv f.csv t
+SELECT x FROM t; COMMIT;

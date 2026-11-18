@@ -1,0 +1,2 @@
+.import --bogus f.csv t
+SELECT 9;

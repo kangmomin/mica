@@ -1,0 +1,7 @@
+SELECT :inf, $nan, ?1, :x, @_INF, $Inf;
+.mode quote
+SELECT :inf, -:inf, :nan;
+.mode json
+SELECT :inf AS a;
+.mode insert t
+SELECT :inf;

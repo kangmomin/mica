@@ -1,0 +1,4 @@
+.changes on
+CREATE TABLE t(x); INSERT INTO t VALUES(1);
+.open
+SELECT 1;

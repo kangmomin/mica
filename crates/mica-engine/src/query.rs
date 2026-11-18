@@ -675,10 +675,10 @@ impl<V: Vfs> Evaluator<'_, V> {
         // convertCompoundSelectToSubquery, sqlite3.c:147236-147303:
         // ORDER BY is resolved against the compound before this rewrite, but
         // its comparisons then use the derived columns' leftmost collations.
-        let converted = q
-            .compounds
-            .iter()
-            .any(|(op, _)| *op != CompoundOp::UnionAll)
+        let converted = !self.resolution_only
+            && q.compounds
+                .iter()
+                .any(|(op, _)| *op != CompoundOp::UnionAll)
             && q.order_by
                 .iter()
                 .map(|t| catalog::explicit_collation(&t.expr))
@@ -1909,9 +1909,13 @@ impl<V: Vfs> Evaluator<'_, V> {
             };
             keys.push(OrderKey {
                 expr,
-                collation: catalog::explicit_collation(&term.expr)?
-                    .or(meta.collation)
-                    .unwrap_or(Collation::Binary),
+                collation: if self.resolution_only {
+                    Collation::Binary
+                } else {
+                    catalog::explicit_collation(&term.expr)?
+                        .or(meta.collation)
+                        .unwrap_or(Collation::Binary)
+                },
                 descending: term.order == Some(SortOrder::Desc),
                 nulls: term.nulls,
             });
@@ -2393,7 +2397,7 @@ fn grouping_orders_result(
     Ok(true)
 }
 
-fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
+pub(crate) fn expr_equivalent(a: &Expr, b: &Expr) -> bool {
     // Source spans identify occurrences, not expression identity.
     match (&a.kind, &b.kind) {
         (ExprKind::Identifier(a), ExprKind::Identifier(b)) => {

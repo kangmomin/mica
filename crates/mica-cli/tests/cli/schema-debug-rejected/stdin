@@ -1,0 +1,4 @@
+CREATE TABLE t(x);
+.schema --debug
+.schema --debug --bogus
+.print after

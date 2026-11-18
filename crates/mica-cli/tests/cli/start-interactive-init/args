@@ -1,0 +1,5 @@
+-batch
+-interactive
+-init
+init.sql
+:memory:

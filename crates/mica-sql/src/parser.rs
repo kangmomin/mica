@@ -54,6 +54,8 @@ fn parse_internal(
         in_trigger: false,
         schema_loading: schema,
         features: SchemaFeatures::default(),
+        subquery_count: 0,
+        parameter_count: 0,
     };
     while parser.eat(";")? {}
     if parser.peek()?.kind == TokenKind::Eof {
@@ -139,6 +141,10 @@ struct Parser<'a> {
     in_trigger: bool,
     schema_loading: bool,
     features: SchemaFeatures,
+    // UPSERT syntax gates must survive AND/empty-IN folding. These counters
+    // observe parsing only and never change another statement's expression tree.
+    subquery_count: usize,
+    parameter_count: usize,
 }
 impl Parser<'_> {
     fn schema_extension(&mut self, feature: &str) -> Result<()> {

@@ -1,0 +1,4 @@
+-cmd
+SELECT 1,2;
+-quote
+:memory:

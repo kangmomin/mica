@@ -50,6 +50,7 @@ impl<V: Vfs> ConnectionState<V> {
             ignore_trigger: false,
             change_count: 0,
             read_only: matches!(stmt.kind, StmtKind::Select(_)),
+            resolution_only: false,
             subqueries: Vec::new(),
             descriptions: Vec::new(),
             read_tables: Vec::new(),
@@ -140,6 +141,7 @@ impl<V: Vfs> ConnectionState<V> {
             ignore_trigger: false,
             change_count: 0,
             read_only: matches!(stmt.kind, StmtKind::Select(_)),
+            resolution_only: false,
             subqueries: Vec::new(),
             descriptions: Vec::new(),
             read_tables: Vec::new(),
@@ -509,6 +511,9 @@ impl<V: Vfs> Evaluator<'_, V> {
                     // sqlite3Insert, sqlite3.c:133123-133126: DEFAULT VALUES
                     // supplies zero expressions when an explicit list is present.
                     return Err(error(format!("0 values for {targets} columns")));
+                }
+                if !i.upsert.is_empty() {
+                    self.validate_upsert(&t, i)?;
                 }
                 self.validate_dml_triggers(&t, &TriggerEvent::Insert)?;
                 self.validate_replace_triggers(&t, i.conflict)?;

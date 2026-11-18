@@ -1,0 +1,4 @@
+.mode insert t
+.echo on
+.dump --newlines --bad
+SELECT char(10);

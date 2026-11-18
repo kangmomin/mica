@@ -1,0 +1,3 @@
+CREATE TABLE t(x); INSERT INTO t VALUES('\n\012(\n0)'||char(10)||'\r\015(\r0)'||char(13));
+.dump
+.dump --newlines

@@ -1,0 +1,10 @@
+CREATE TABLE old(x); CREATE TEMP TABLE tmp(y); BEGIN; INSERT INTO old VALUES(1);
+.open file.db
+CREATE TABLE t(x); INSERT INTO t VALUES(2);
+.open :memory:
+.tables
+.open file.db
+SELECT * FROM t;
+.open --new file.db
+.tables
+.open :memory:

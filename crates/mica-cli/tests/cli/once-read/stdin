@@ -1,0 +1,3 @@
+.once f
+.read x.sql
+SELECT 3;

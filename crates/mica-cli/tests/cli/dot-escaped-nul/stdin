@@ -1,0 +1,6 @@
+.print "x\0y" "z"
+.mode insert "t\0x"
+SELECT 1;
+.open "db\0suffix"
+.show
+SELECT 2;

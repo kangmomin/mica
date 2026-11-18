@@ -1,0 +1,2 @@
+.dump --preserve-rowids wr gen
+SELECT 9;

@@ -1,0 +1,3 @@
+Parse error: no such column: nope
+  SELECT nope;
+         ^--- error here

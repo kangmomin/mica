@@ -1,0 +1,11 @@
+PRAGMA journal_mode;
+.open
+PRAGMA journal_mode;
+.show
+.open ""
+PRAGMA journal_mode;
+.open :memory:
+PRAGMA journal_mode;
+.open absent/x.db
+PRAGMA journal_mode;
+.show

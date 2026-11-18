@@ -1,0 +1,4 @@
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE strict(a INTEGER) STRICT;
+ROLLBACK; -- due to errors

@@ -1,0 +1,9 @@
+SELECT 1
+go
+SELECT 2
+/
+SELECT 'go
+/';
+SELECT 3
+ GO -- end
+SELECT 4

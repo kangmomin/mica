@@ -1,0 +1,5 @@
+CREATE TABLE t(a TEXT,b TEXT,c TEXT);
+.mode ascii
+.import --ascii f t
+.mode quote
+SELECT * FROM t;

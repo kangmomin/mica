@@ -1,0 +1,4 @@
+.mode csv
+.import --csv f.csv t
+.show
+SELECT * FROM t;

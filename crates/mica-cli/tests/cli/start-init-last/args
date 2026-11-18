@@ -1,0 +1,5 @@
+-init
+a.sql
+-init
+b.sql
+:memory:

@@ -1,0 +1,10 @@
+.prompt "p> " "ABCDEFGHI"
+.prompt "p> " "q"
+SELECT (
+1);
+SELECT 'a
+b';
+.prompt "p> " "zq"
+SELECT (
+2);
+.quit

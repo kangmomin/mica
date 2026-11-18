@@ -1,0 +1,2208 @@
+{
+  "plan": "U5a converged v7, sections 2.0–2.7",
+  "rules": [
+    {
+      "id": "2.0.G1.policies",
+      "requirement": "INSERT OR policies and REPLACE remain gated",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g1_sources_policies_and_repeated_columns"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G1.source",
+      "requirement": "Only top-level VALUES sources; even empty SELECT is gated",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g1_sources_policies_and_repeated_columns"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G1.destinations",
+      "requirement": "Repeated INSERT destinations use canonical rowid/IPK identity and ASCII names",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g1_sources_policies_and_repeated_columns"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G2",
+      "requirement": "Exactly one clause, after all target analysis",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_reasons_preserve_transaction"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G3.triggers",
+      "requirement": "INSERT/UPDATE including TEMP and unrelated UPDATE OF triggers; DELETE allowed",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g3_triggers_names_and_constraint_policies"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G3.names",
+      "requirement": "Table and alias named excluded, including DO UPDATE name validation",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g3_triggers_names_and_constraint_policies"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G3.policies",
+      "requirement": "All rowid, index and NOT NULL policies must be ABORT",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g3_triggers_names_and_constraint_policies"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G4.repeated",
+      "requirement": "Repeated SET destinations checked even for unemitted bodies",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g4_assignment_destinations_and_before_fold_subqueries"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G4.rowid",
+      "requirement": "Assignments to every canonical rowid/IPK spelling gated",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g4_assignment_destinations_and_before_fold_subqueries"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G4.tuple",
+      "requirement": "Row-value assignments gated",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g4_assignment_destinations_and_before_fold_subqueries"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G4.subquery",
+      "requirement": "SET and WHERE subqueries gated before folding, including implicit IN table",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g4_assignment_destinations_and_before_fold_subqueries"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G5",
+      "requirement": "UPSERT in trigger bodies keeps original parser error and schema handling",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g5_trigger_body_preserves_base_error"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G6.flags",
+      "requirement": "ignore_check_constraints and count_changes on/off",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g6_settings_at_prepare_first_step_and_reset"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G6.lifecycle",
+      "requirement": "G6 at prepare, first step and first step after reset; reversible flags",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g6_settings_at_prepare_first_step_and_reset"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G6.off",
+      "requirement": "OFF/o/of, case/quote/schema/equal/parentheses variants and sticky request",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g6_settings_at_prepare_first_step_and_reset"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G6.controls",
+      "requirement": "Empty/offx/on/numeric modes do not gate; setting output stays unchanged",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "g6_non_off_spellings_and_flag_controls_are_supported"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.notnull",
+      "requirement": "Multi-row ABORT source notnull",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a2"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.check",
+      "requirement": "Multi-row ABORT source check",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a3"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.uncovered-index",
+      "requirement": "Multi-row ABORT source uncovered-index",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a4"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.supplied-rowid",
+      "requirement": "Multi-row ABORT source supplied-rowid",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a5"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.false-partial",
+      "requirement": "Independent G7 boundary false-partial",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-partial-where0"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.false-expression",
+      "requirement": "Independent G7 boundary false-expression",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-expr-partial-where0"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.null-key",
+      "requirement": "Independent G7 boundary null-key",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-null-unique"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.text-pk",
+      "requirement": "Independent G7 boundary text-pk",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-text-pk"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.int-pk",
+      "requirement": "Independent G7 boundary int-pk",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-int-pk"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.desc-pk",
+      "requirement": "Independent G7 boundary desc-pk",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-ipk-desc"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.oid-null",
+      "requirement": "Independent G7 boundary oid-null",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-oid-null"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.excluded",
+      "requirement": "IPK NOT NULL alone, declared rowid, and covered targetless rowid are not ABORT sources",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g7_excluded_boundaries"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G7.originals",
+      "requirement": "All original function-dependent journal reproductions remain gated",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g7_original_review_reproductions"
+        }
+      ]
+    },
+    {
+      "id": "2.0.G8",
+      "requirement": "All target-WHERE parameter and subquery forms before folding, before target analysis",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g8_parameters_subqueries_and_folding"
+        }
+      ]
+    },
+    {
+      "id": "2.0.order.views",
+      "requirement": "Writable-table errors and both view diagnostics precede later gates",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-diagnostics"
+        }
+      ]
+    },
+    {
+      "id": "2.0.order.values-target-body",
+      "requirement": "VALUES then target then SET then WHERE; empty source checked",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p33-prepare-error-order"
+        },
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "target_and_body_error_order"
+        }
+      ]
+    },
+    {
+      "id": "2.0.order.nulls",
+      "requirement": "First target NULLS FIRST/LAST diagnosis",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-diagnostics"
+        }
+      ]
+    },
+    {
+      "id": "2.0.emission.rowid",
+      "requirement": "Omitted rowid omits handler validation; explicit NULL emits it",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p01-unemitted-rowid-omitted"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p02-emitted-rowid-null"
+        }
+      ]
+    },
+    {
+      "id": "2.0.emission.targetless",
+      "requirement": "Targetless bodies emitted only with supplied rowid or unique index",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p03-unemitted-targetless-noindex"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p04-emitted-targetless-index"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm-nonunique-only"
+        }
+      ]
+    },
+    {
+      "id": "2.0.emission.index",
+      "requirement": "Unique partial index emits even with false WHERE; unknown names/function/arity diagnosed",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm_targeted_partial_false_fn_name"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm_targeted_partial_false_fn_arity"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm_targeted_partial_false_lhs_name"
+        }
+      ]
+    },
+    {
+      "id": "2.0.gate-atomicity",
+      "requirement": "Every gate preserves rows, sequence, counters, keep and explicit transaction",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_reasons_preserve_transaction"
+        },
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g7_original_review_reproductions"
+        }
+      ]
+    },
+    {
+      "id": "2.0.orm",
+      "requirement": "Django, SQLAlchemy, Rails and allowed DELETE-trigger forms remain supported",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "orm_django_sqlalchemy_rails_and_delete_trigger_are_supported"
+        }
+      ]
+    },
+    {
+      "id": "2.1.ast",
+      "requirement": "Parse and retain complete ordered clauses and existing target/assignment AST types",
+      "tests": [
+        {
+          "file": "crates/mica-sql/tests/upsert.rs",
+          "name": "upsert_grammar_retains_clauses"
+        }
+      ]
+    },
+    {
+      "id": "2.1.grammar-errors",
+      "requirement": "DEFAULT VALUES and targetless successor rejected syntactically; SELECT ambiguity preserved",
+      "tests": [
+        {
+          "file": "crates/mica-sql/tests/upsert.rs",
+          "name": "upsert_grammar_rejects_default_and_clause_after_targetless"
+        },
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-diagnostics"
+        }
+      ]
+    },
+    {
+      "id": "2.1.trigger",
+      "requirement": "Trigger parser/schema-extension behavior retained",
+      "tests": [
+        {
+          "file": "crates/mica-sql/tests/upsert.rs",
+          "name": "upsert_trigger_body_remains_unsupported"
+        }
+      ]
+    },
+    {
+      "id": "2.1.counters",
+      "requirement": "Before-fold parameter/subquery counters scoped to each clause region; general folding unchanged",
+      "tests": [
+        {
+          "file": "crates/mica-sql/tests/upsert.rs",
+          "name": "upsert_before_fold_counters_are_local"
+        }
+      ]
+    },
+    {
+      "id": "2.2.resolve",
+      "requirement": "Target terms and WHERE resolve in target table/alias scope",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "target_and_body_error_order"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p30-alias-hiding-upsert"
+        }
+      ]
+    },
+    {
+      "id": "2.2.rowid",
+      "requirement": "Bare resolved rowid/IPK, parentheses, no COLLATE wrapping; target WHERE ignored",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-full-index-ignores-where-and-rowid-alias"
+        }
+      ]
+    },
+    {
+      "id": "2.2.shadow",
+      "requirement": "Declared rowid names and INTEGER PRIMARY KEY DESC are ordinary indexed columns",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-desc-ipk-and-declared-rowid"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "all_rowid_shadows"
+        }
+      ]
+    },
+    {
+      "id": "2.2.first-match",
+      "requirement": "First matching unique index in constraint order, full/partial and different collations",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-first-match-full-and-partial-collations"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "literal-partial-target"
+        }
+      ]
+    },
+    {
+      "id": "2.2.order-sort",
+      "requirement": "Key count, order-independent target terms, ASC/DESC ignored",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-order-collation"
+        }
+      ]
+    },
+    {
+      "id": "2.2.collation",
+      "requirement": "Top COLLATE omitted/same/different; nested column-index canonicalization",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-collate-omitted-same-different"
+        },
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-column-index-collate-canonicalization"
+        }
+      ]
+    },
+    {
+      "id": "2.2.expression",
+      "requirement": "Structural expression identity, small integer normalization; no algebraic equivalence",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-expression-structure-and-integer-tokens"
+        }
+      ]
+    },
+    {
+      "id": "2.2.partial",
+      "requirement": "Partial WHERE requires exact structure; full index ignores target WHERE",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-expression-structure-and-integer-tokens"
+        },
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-full-index-ignores-where-and-rowid-alias"
+        }
+      ]
+    },
+    {
+      "id": "2.2.nonbijective",
+      "requirement": "Index keys independently match any target term; leftover terms never evaluated",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-nonbijective-unused-terms"
+        },
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "target_term_parameters_bind_but_are_never_evaluated"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "g8-target-terms-2"
+        }
+      ]
+    },
+    {
+      "id": "2.2.ordinal",
+      "requirement": "Every clause analyzed before gate; ordinal mismatch errors and empty input",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-diagnostics"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.isnull",
+      "requirement": "SQLite resolved expression identity: isnull",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-isnull"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.notnull",
+      "requirement": "SQLite resolved expression identity: notnull",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-notnull"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.in-single",
+      "requirement": "SQLite resolved expression identity: in-single",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-in-single"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.not-in-single",
+      "requirement": "SQLite resolved expression identity: not-in-single",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-not-in-single"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.not-in-list",
+      "requirement": "SQLite resolved expression identity: not-in-list",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-not-in-list"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.pattern",
+      "requirement": "SQLite resolved expression identity: pattern",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-pattern"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.not-between",
+      "requirement": "SQLite resolved expression identity: not-between",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-not-between"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.boolean-token",
+      "requirement": "SQLite resolved expression identity: boolean-token",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-boolean-token"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.blob-token",
+      "requirement": "SQLite resolved expression identity: blob-token",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-blob-token"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.cast-token",
+      "requirement": "SQLite resolved expression identity: cast-token",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-cast-token"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.notnull-strength",
+      "requirement": "SQLite resolved expression identity: notnull-strength",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-parser-identity-notnull-strength"
+        }
+      ]
+    },
+    {
+      "id": "2.2.identity.dqs",
+      "requirement": "Double-quoted literal resolution precedes nullability reduction",
+      "tests": [
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-double-quoted-literal-null-strength-reduction"
+        }
+      ]
+    },
+    {
+      "id": "2.3.candidates",
+      "requirement": "VALUES process in order against earlier candidate effects; old/excluded candidate rowids",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "partial-membership-null-composite-same-row-repeated"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "cs-nn"
+        }
+      ]
+    },
+    {
+      "id": "2.3.defaults-rowid",
+      "requirement": "Reuse INSERT defaults and rowid generation; candidate allocated before constraints",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-defaults-index-affinity-and-noop-counters"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "cs-nn"
+        }
+      ]
+    },
+    {
+      "id": "2.3.autoincrement",
+      "requirement": "DO NOTHING and false UPDATE WHERE still consume AUTOINCREMENT candidates",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "cs-nn"
+        }
+      ]
+    },
+    {
+      "id": "2.3.row-constraints",
+      "requirement": "NOT NULL then CHECK precede uniqueness; IPK NOT NULL not emitted",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-notnull-check-before-uniqueness"
+        },
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g7_excluded_boundaries"
+        }
+      ]
+    },
+    {
+      "id": "2.3.affinity-check",
+      "requirement": "CHECK affinity before rowid conflict, otherwise excluded is pre-affinity",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "excluded-affinity-check-timing-and-real"
+        }
+      ]
+    },
+    {
+      "id": "2.3.affinity-index",
+      "requirement": "First index visit applies affinity, including false partial predicates",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-defaults-index-affinity-and-noop-counters"
+        }
+      ]
+    },
+    {
+      "id": "2.3.affinity-fallback",
+      "requirement": "Real insertion applies final record affinity even without CHECK/index",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p14-affinity-fallback"
+        }
+      ]
+    },
+    {
+      "id": "2.3.constraint-order",
+      "requirement": "Target index before rowid before others; rowid/targetless start at rowid",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-constraint-order-and-uncovered-abort"
+        }
+      ]
+    },
+    {
+      "id": "2.3.rowid-supplied",
+      "requirement": "Rowid checks only when supplied, including explicit NULL",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm-null-rowid"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "arm-omitted-rowid"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "g7-oid-null"
+        }
+      ]
+    },
+    {
+      "id": "2.3.nonunique",
+      "requirement": "Visit all indexes in order; partial predicate before key, nonunique errors before later conflict",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-nonunique-before-after-covered-conflict"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update_index_order_variants"
+        }
+      ]
+    },
+    {
+      "id": "2.3.null-keys",
+      "requirement": "NULL composite keys never conflict; partial membership transitions",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "partial-membership-null-composite-same-row-repeated"
+        }
+      ]
+    },
+    {
+      "id": "2.3.consume",
+      "requirement": "Covered conflict consumes candidate with no later checks, including false UPDATE WHERE",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-nonunique-before-after-covered-conflict"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update-where-before-set-snapshot-and-table-order"
+        }
+      ]
+    },
+    {
+      "id": "2.3.uncovered-abort",
+      "requirement": "Uncovered uniqueness abort rolls back all earlier candidates",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-constraint-order-and-uncovered-abort"
+        }
+      ]
+    },
+    {
+      "id": "2.3.write",
+      "requirement": "Successful candidate uses existing write path and produces readable table/index records",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p14-affinity-fallback"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "partial-membership-null-composite-same-row-repeated"
+        }
+      ]
+    },
+    {
+      "id": "2.4.victim",
+      "requirement": "Update the row selected by the actual conflicting constraint",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-constraint-order-and-uncovered-abort"
+        },
+        {
+          "file": "tests/sql/120_upsert_targets.sql",
+          "name": "target-first-match-full-and-partial-collations"
+        }
+      ]
+    },
+    {
+      "id": "2.4.excluded-names",
+      "requirement": "Declared rowid/oid/_rowid_ precede hidden candidate rowid aliases",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p15-excluded-declared-rowid"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "all_rowid_shadows"
+        }
+      ]
+    },
+    {
+      "id": "2.4.excluded-values",
+      "requirement": "Candidate values at conflict time; REAL integer representation restored",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "excluded-affinity-check-timing-and-real"
+        }
+      ]
+    },
+    {
+      "id": "2.4.excluded-metadata",
+      "requirement": "Excluded has no column affinity or collation in comparisons",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "excluded-affinity-check-timing-and-real"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "excluded-comparison-has-no-column-collation"
+        }
+      ]
+    },
+    {
+      "id": "2.4.old-alias",
+      "requirement": "Unqualified/table/alias references see old row; alias hides table name",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p30-alias-hiding-upsert"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "all_rowid_shadows"
+        }
+      ]
+    },
+    {
+      "id": "2.4.where-set",
+      "requirement": "WHERE before SET; false/NULL skip SET; assignments in table order against one snapshot",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update-where-before-set-snapshot-and-table-order"
+        }
+      ]
+    },
+    {
+      "id": "2.4.masks",
+      "requirement": "Only assigned NOT NULL, referenced CHECK, and affected key/predicate indexes evaluated",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update-column-mask"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update_index_order_variants"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update-mask-notnull-strength-reduction"
+        }
+      ]
+    },
+    {
+      "id": "2.4.constraint-order",
+      "requirement": "Selected NOT NULL then CHECK then all selected indexes, including nonunique, in list order",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p22-update-nonunique-upsert"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update_index_order_variants"
+        }
+      ]
+    },
+    {
+      "id": "2.4.abort",
+      "requirement": "DO UPDATE is always ABORT; earlier candidates and sequence roll back on errors",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p4x-edge-update-errors"
+        }
+      ]
+    },
+    {
+      "id": "2.4.maintenance",
+      "requirement": "Assigned mask shared by checks and maintenance; unchanged index entries preserved",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "partial-membership-null-composite-same-row-repeated"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "update-column-mask"
+        }
+      ]
+    },
+    {
+      "id": "2.4.counters",
+      "requirement": "Updates including same values count once; no nested DML boundary or last-rowid update",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "cs-nn"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "candidate-defaults-index-affinity-and-noop-counters"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "partial-membership-null-composite-same-row-repeated"
+        }
+      ]
+    },
+    {
+      "id": "2.5.single",
+      "requirement": "Single VALUES has no statement journal; FULL rolls back transaction regardless of functions/sources",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a1"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "b1"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "sr-p05-journal-func-values-upsert"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "sr-p12-journal-inline-coalesce"
+        }
+      ]
+    },
+    {
+      "id": "2.5.multi",
+      "requirement": "Multi-row with structural ABORT source has statement journal, preserves outer transaction on FULL",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a2"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a3"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a4"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "a5"
+        },
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "b2"
+        }
+      ]
+    },
+    {
+      "id": "2.5.sequence",
+      "requirement": "Success then FULL restores candidate writes/sequence and statement counters",
+      "tests": [
+        {
+          "file": "tests/sql/122_upsert_journal.sql",
+          "name": "nn-p4x-journal-partial-full-function"
+        }
+      ]
+    },
+    {
+      "id": "2.5.ordinary-errors",
+      "requirement": "Multi-row runtime errors restore writes/sequence and preserve outer transaction",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "p4x-edge-update-errors"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-later-values-overflow"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-values-materialized-error"
+        }
+      ]
+    },
+    {
+      "id": "2.5.streaming-materialization",
+      "requirement": "Preserve existing streaming/materialized VALUES and last-rowid distinction, with plain controls",
+      "tests": [
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "b4"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-later-values-overflow"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-values-materialized-error"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-later-values-overflow-plain"
+        },
+        {
+          "file": "tests/sql/121_upsert_rows.sql",
+          "name": "edge-values-materialized-error-plain"
+        }
+      ]
+    },
+    {
+      "id": "2.6.u5c",
+      "requirement": "All excluded UPSERT extensions continue to fail with named gates",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_reasons_preserve_transaction"
+        },
+        {
+          "file": "crates/mica-engine/tests/upsert_gate.rs",
+          "name": "gated_u5c_g7_original_review_reproductions"
+        }
+      ]
+    },
+    {
+      "id": "2.6.unimplemented-schema",
+      "requirement": "Generated columns and WITHOUT ROWID remain unsupported",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/robust_schema.rs",
+          "name": "valid_sqlite_syntax_outside_the_parser_stays_opaque"
+        }
+      ]
+    },
+    {
+      "id": "2.6.foreign-key",
+      "requirement": "Foreign-key enforcement remains rejected",
+      "tests": [
+        {
+          "file": "crates/mica-engine/tests/unsupported.rs",
+          "name": "foreign_key_enforcement_is_never_silently_enabled"
+        }
+      ]
+    },
+    {
+      "id": "2.6.returning",
+      "requirement": "RETURNING remains unsupported",
+      "tests": [
+        {
+          "file": "crates/mica-sql/tests/front_end.rs",
+          "name": "errors_and_exclusions"
+        }
+      ]
+    },
+    {
+      "id": "2.7.supplied-default",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p19-default-supplied-plain",
+          "name": "p19-default-supplied-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.values-order",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p21-values-order-plain",
+          "name": "p21-values-order-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.general-update-order",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p23-update-nonunique-plain",
+          "name": "p23-update-nonunique-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.general-insert-functions",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p06-journal-func-values-plain",
+          "name": "p06-journal-func-values-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.general-insert-index-functions",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p13-journal-func-nonunique-index",
+          "name": "p13-journal-func-nonunique-index",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.ignore-checks",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p25-ignore-checks-plain",
+          "name": "p25-ignore-checks-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.count-changes",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/triage-it3/p27-count-changes-plain",
+          "name": "p27-count-changes-plain",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    },
+    {
+      "id": "2.7.journal-off",
+      "requirement": "Inherited behavior preserved byte-for-byte against main 0c3358a",
+      "tests": [
+        {
+          "file": "../scratch/v6/journal-off-plain-insert.sql",
+          "name": "journal-off-plain-insert",
+          "runner": "../fuzz/compare-baseline.py"
+        }
+      ]
+    }
+  ],
+  "named_tests": {
+    "tests/sql/120_upsert_targets.sql": [
+      "target-order-collation",
+      "target-collate-omitted-same-different",
+      "target-expression-structure-and-integer-tokens",
+      "target-full-index-ignores-where-and-rowid-alias",
+      "target-nonbijective-unused-terms",
+      "target-desc-ipk-and-declared-rowid",
+      "target-diagnostics",
+      "target-parser-identity-isnull",
+      "target-parser-identity-notnull",
+      "target-parser-identity-in-single",
+      "target-parser-identity-not-in-single",
+      "target-parser-identity-pattern",
+      "target-parser-identity-not-between",
+      "target-parser-identity-boolean-token",
+      "target-parser-identity-blob-token",
+      "target-parser-identity-cast-token",
+      "target-parser-identity-notnull-strength",
+      "target-parser-identity-not-in-list",
+      "target-column-index-collate-canonicalization",
+      "target-first-match-full-and-partial-collations",
+      "target-double-quoted-literal-null-strength-reduction"
+    ],
+    "tests/sql/121_upsert_rows.sql": [
+      "p01-unemitted-rowid-omitted",
+      "p02-emitted-rowid-null",
+      "p03-unemitted-targetless-noindex",
+      "p04-emitted-targetless-index",
+      "p14-affinity-fallback",
+      "p15-excluded-declared-rowid",
+      "p22-update-nonunique-upsert",
+      "p28-current-timestamp-upsert",
+      "p30-alias-hiding-upsert",
+      "p33-prepare-error-order",
+      "p4x-edge-update-errors",
+      "arm-nonunique-only",
+      "arm-null-rowid",
+      "arm-omitted-rowid",
+      "arm-partial-false",
+      "arm-unique-unrelated-target",
+      "arm-zero-where",
+      "arm_declared_rowid_and_oid_targetless_aggregate",
+      "arm_declared_rowid_and_oid_targetless_fn_arity",
+      "arm_declared_rowid_and_oid_targetless_fn_name",
+      "arm_declared_rowid_and_oid_targetless_lhs_name",
+      "arm_declared_rowid_and_oid_targetless_rhs_name",
+      "arm_declared_rowid_and_oid_targetless_where_fn",
+      "arm_declared_rowid_and_oid_targetless_where_name",
+      "arm_declared_rowid_targetless_aggregate",
+      "arm_declared_rowid_targetless_fn_arity",
+      "arm_declared_rowid_targetless_fn_name",
+      "arm_declared_rowid_targetless_lhs_name",
+      "arm_declared_rowid_targetless_rhs_name",
+      "arm_declared_rowid_targetless_where_fn",
+      "arm_declared_rowid_targetless_where_name",
+      "arm_implicit_null_aggregate",
+      "arm_implicit_null_fn_arity",
+      "arm_implicit_null_fn_name",
+      "arm_implicit_null_lhs_name",
+      "arm_implicit_null_rhs_name",
+      "arm_implicit_null_where_fn",
+      "arm_implicit_null_where_name",
+      "arm_implicit_omitted_aggregate",
+      "arm_implicit_omitted_fn_arity",
+      "arm_implicit_omitted_fn_name",
+      "arm_implicit_omitted_lhs_name",
+      "arm_implicit_omitted_rhs_name",
+      "arm_implicit_omitted_where_fn",
+      "arm_implicit_omitted_where_name",
+      "arm_ipk_null_rowid_aggregate",
+      "arm_ipk_null_rowid_fn_arity",
+      "arm_ipk_null_rowid_fn_name",
+      "arm_ipk_null_rowid_lhs_name",
+      "arm_ipk_null_rowid_rhs_name",
+      "arm_ipk_null_rowid_where_fn",
+      "arm_ipk_null_rowid_where_name",
+      "arm_ipk_omitted_rowid_aggregate",
+      "arm_ipk_omitted_rowid_fn_arity",
+      "arm_ipk_omitted_rowid_fn_name",
+      "arm_ipk_omitted_rowid_lhs_name",
+      "arm_ipk_omitted_rowid_rhs_name",
+      "arm_ipk_omitted_rowid_where_fn",
+      "arm_ipk_omitted_rowid_where_name",
+      "arm_rowid_with_unique_aggregate",
+      "arm_rowid_with_unique_fn_arity",
+      "arm_rowid_with_unique_fn_name",
+      "arm_rowid_with_unique_lhs_name",
+      "arm_rowid_with_unique_rhs_name",
+      "arm_rowid_with_unique_where_fn",
+      "arm_rowid_with_unique_where_name",
+      "arm_targeted_partial_false_aggregate",
+      "arm_targeted_partial_false_fn_arity",
+      "arm_targeted_partial_false_fn_name",
+      "arm_targeted_partial_false_lhs_name",
+      "arm_targeted_partial_false_rhs_name",
+      "arm_targeted_partial_false_where_fn",
+      "arm_targeted_partial_false_where_name",
+      "arm_targetless_nonunique_aggregate",
+      "arm_targetless_nonunique_fn_arity",
+      "arm_targetless_nonunique_fn_name",
+      "arm_targetless_nonunique_lhs_name",
+      "arm_targetless_nonunique_rhs_name",
+      "arm_targetless_nonunique_where_fn",
+      "arm_targetless_nonunique_where_name",
+      "arm_targetless_null_aggregate",
+      "arm_targetless_null_fn_arity",
+      "arm_targetless_null_fn_name",
+      "arm_targetless_null_lhs_name",
+      "arm_targetless_null_rhs_name",
+      "arm_targetless_null_where_fn",
+      "arm_targetless_null_where_name",
+      "arm_targetless_omitted_aggregate",
+      "arm_targetless_omitted_fn_arity",
+      "arm_targetless_omitted_fn_name",
+      "arm_targetless_omitted_lhs_name",
+      "arm_targetless_omitted_rhs_name",
+      "arm_targetless_omitted_where_fn",
+      "arm_targetless_omitted_where_name",
+      "arm_targetless_unique_aggregate",
+      "arm_targetless_unique_fn_arity",
+      "arm_targetless_unique_fn_name",
+      "arm_targetless_unique_lhs_name",
+      "arm_targetless_unique_rhs_name",
+      "arm_targetless_unique_where_fn",
+      "arm_targetless_unique_where_name",
+      "all_rowid_shadows",
+      "update_index_order_variants",
+      "literal-partial-target",
+      "b4",
+      "cs-nn",
+      "g8-target-terms-0",
+      "g8-target-terms-2",
+      "edge-later-values-overflow",
+      "edge-values-materialized-error",
+      "edge-later-values-overflow-plain",
+      "edge-values-materialized-error-plain",
+      "update-where-before-set-snapshot-and-table-order",
+      "update-column-mask",
+      "excluded-affinity-check-timing-and-real",
+      "candidate-constraint-order-and-uncovered-abort",
+      "partial-membership-null-composite-same-row-repeated",
+      "update-mask-notnull-strength-reduction",
+      "candidate-notnull-check-before-uniqueness",
+      "candidate-nonunique-before-after-covered-conflict",
+      "excluded-comparison-has-no-column-collation",
+      "candidate-defaults-index-affinity-and-noop-counters"
+    ],
+    "tests/sql/122_upsert_journal.sql": [
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+      "a5",
+      "b1",
+      "b2",
+      "nn-p05-journal-func-values-upsert",
+      "nn-p08-journal-func-set",
+      "nn-p09-journal-nofunc-set",
+      "nn-p10-journal-func-unemitted",
+      "nn-p11-journal-func-emitted-null",
+      "nn-p12-journal-inline-coalesce",
+      "nn-p4x-journal-partial-full-function",
+      "sr-p05-journal-func-values-upsert",
+      "sr-p08-journal-func-set",
+      "sr-p09-journal-nofunc-set",
+      "sr-p10-journal-func-unemitted",
+      "sr-p11-journal-func-emitted-null",
+      "sr-p12-journal-inline-coalesce",
+      "sr-p4x-journal-partial-full-function",
+      "g7-partial-where0",
+      "g7-expr-partial-where0",
+      "g7-text-pk",
+      "g7-int-pk",
+      "g7-ipk-desc",
+      "g7-oid-null",
+      "g7-null-unique"
+    ],
+    "crates/mica-engine/tests/upsert_gate.rs": [
+      "target_and_body_error_order",
+      "gated_u5c_reasons_preserve_transaction",
+      "gated_u5c_g1_sources_policies_and_repeated_columns",
+      "gated_u5c_g3_triggers_names_and_constraint_policies",
+      "gated_u5c_g4_assignment_destinations_and_before_fold_subqueries",
+      "gated_u5c_g5_trigger_body_preserves_base_error",
+      "gated_u5c_g6_settings_at_prepare_first_step_and_reset",
+      "g6_non_off_spellings_and_flag_controls_are_supported",
+      "gated_u5c_g7_excluded_boundaries",
+      "gated_u5c_g8_parameters_subqueries_and_folding",
+      "orm_django_sqlalchemy_rails_and_delete_trigger_are_supported",
+      "gated_u5c_g7_original_review_reproductions",
+      "target_term_parameters_bind_but_are_never_evaluated"
+    ],
+    "crates/mica-sql/tests/upsert.rs": [
+      "upsert_grammar_retains_clauses",
+      "upsert_grammar_rejects_default_and_clause_after_targetless",
+      "upsert_trigger_body_remains_unsupported",
+      "upsert_before_fold_counters_are_local"
+    ],
+    "tests/fixtures/upsert_gated_u5c.sql": [
+      "p05-journal-func-values-upsert",
+      "p08-journal-func-set",
+      "p09-journal-nofunc-set",
+      "p10-journal-func-unemitted",
+      "p11-journal-func-emitted-null",
+      "p12-journal-inline-coalesce",
+      "p4x-journal-partial-full-function",
+      "b3",
+      "agent-dead-where",
+      "agent-exists-projection",
+      "agent-rowid-mismatch-nothing",
+      "agent-rowid-mismatch-update",
+      "agent-rowid-mismatch-function-update",
+      "arch-journal-exists_list-upsert",
+      "values-exists-projection-upsert",
+      "scalar-expression-index-upsert"
+    ],
+    "crates/mica-engine/tests/unsupported.rs": [
+      "wal_requests_fail_explicitly",
+      "foreign_key_enforcement_is_never_silently_enabled",
+      "opaque_temp_trigger_keeps_its_main_owner"
+    ],
+    "crates/mica-engine/tests/robust_schema.rs": [
+      "schema_sql_errors_poison_the_entire_schema",
+      "schema_names_types_and_roots_are_checked",
+      "automatic_indexes_ignore_type_and_table_columns_but_keep_constraints",
+      "explicit_object_names_are_ascii_case_insensitive",
+      "automatic_indexes_reject_orphans_invalid_roots_and_sibling_roots",
+      "schema_index_preparation_errors_are_corrupt",
+      "valid_sqlite_syntax_outside_the_parser_stays_opaque",
+      "unsupported_schema_features_still_validate_the_remaining_syntax",
+      "stored_programs_defer_execution_only_errors_and_unknown_features",
+      "trigger_owner_kind_and_missing_index_tables_fail_schema_preparation",
+      "root_btree_kind_and_key_layout_mismatches_are_corruption"
+    ],
+    "crates/mica-sql/tests/front_end.rs": [
+      "preparation_and_spans",
+      "frozen_surface",
+      "errors_and_exclusions",
+      "schema_normalization_contract",
+      "arbitrary_input_does_not_panic",
+      "deep_but_sqlite_valid_expressions"
+    ]
+  },
+  "copied_review_cases": [
+    {
+      "case": "p01-unemitted-rowid-omitted",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p01-unemitted-rowid-omitted"
+    },
+    {
+      "case": "p02-emitted-rowid-null",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p02-emitted-rowid-null"
+    },
+    {
+      "case": "p03-unemitted-targetless-noindex",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p03-unemitted-targetless-noindex"
+    },
+    {
+      "case": "p04-emitted-targetless-index",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p04-emitted-targetless-index"
+    },
+    {
+      "case": "p14-affinity-fallback",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p14-affinity-fallback"
+    },
+    {
+      "case": "p15-excluded-declared-rowid",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p15-excluded-declared-rowid"
+    },
+    {
+      "case": "p22-update-nonunique-upsert",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p22-update-nonunique-upsert"
+    },
+    {
+      "case": "p28-current-timestamp-upsert",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p28-current-timestamp-upsert"
+    },
+    {
+      "case": "p30-alias-hiding-upsert",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p30-alias-hiding-upsert"
+    },
+    {
+      "case": "p33-prepare-error-order",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p33-prepare-error-order"
+    },
+    {
+      "case": "p4x-edge-update-errors",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "triage-it3/p4x-edge-update-errors"
+    },
+    {
+      "case": "arm-nonunique-only",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-nonunique-only.sql"
+    },
+    {
+      "case": "arm-null-rowid",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-null-rowid.sql"
+    },
+    {
+      "case": "arm-omitted-rowid",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-omitted-rowid.sql"
+    },
+    {
+      "case": "arm-partial-false",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-partial-false.sql"
+    },
+    {
+      "case": "arm-unique-unrelated-target",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-unique-unrelated-target.sql"
+    },
+    {
+      "case": "arm-zero-where",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge-journal/arm-zero-where.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_aggregate.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_fn_arity.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_fn_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_lhs_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_rhs_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_where_fn.sql"
+    },
+    {
+      "case": "arm_declared_rowid_and_oid_targetless_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_and_oid_targetless_where_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_aggregate.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_fn_arity.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_fn_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_lhs_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_rhs_name.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_where_fn.sql"
+    },
+    {
+      "case": "arm_declared_rowid_targetless_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_declared_rowid_targetless_where_name.sql"
+    },
+    {
+      "case": "arm_implicit_null_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_aggregate.sql"
+    },
+    {
+      "case": "arm_implicit_null_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_fn_arity.sql"
+    },
+    {
+      "case": "arm_implicit_null_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_fn_name.sql"
+    },
+    {
+      "case": "arm_implicit_null_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_lhs_name.sql"
+    },
+    {
+      "case": "arm_implicit_null_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_rhs_name.sql"
+    },
+    {
+      "case": "arm_implicit_null_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_where_fn.sql"
+    },
+    {
+      "case": "arm_implicit_null_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_null_where_name.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_aggregate.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_fn_arity.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_fn_name.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_lhs_name.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_rhs_name.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_where_fn.sql"
+    },
+    {
+      "case": "arm_implicit_omitted_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_implicit_omitted_where_name.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_aggregate.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_fn_arity.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_fn_name.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_lhs_name.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_rhs_name.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_where_fn.sql"
+    },
+    {
+      "case": "arm_ipk_null_rowid_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_null_rowid_where_name.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_aggregate.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_fn_arity.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_fn_name.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_lhs_name.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_rhs_name.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_where_fn.sql"
+    },
+    {
+      "case": "arm_ipk_omitted_rowid_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_ipk_omitted_rowid_where_name.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_aggregate.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_fn_arity.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_fn_name.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_lhs_name.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_rhs_name.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_where_fn.sql"
+    },
+    {
+      "case": "arm_rowid_with_unique_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_rowid_with_unique_where_name.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_aggregate.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_fn_arity.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_fn_name.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_lhs_name.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_rhs_name.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_where_fn.sql"
+    },
+    {
+      "case": "arm_targeted_partial_false_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targeted_partial_false_where_name.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_aggregate.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_fn_arity.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_fn_name.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_lhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_rhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_where_fn.sql"
+    },
+    {
+      "case": "arm_targetless_nonunique_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_nonunique_where_name.sql"
+    },
+    {
+      "case": "arm_targetless_null_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_aggregate.sql"
+    },
+    {
+      "case": "arm_targetless_null_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_fn_arity.sql"
+    },
+    {
+      "case": "arm_targetless_null_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_fn_name.sql"
+    },
+    {
+      "case": "arm_targetless_null_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_lhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_null_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_rhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_null_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_where_fn.sql"
+    },
+    {
+      "case": "arm_targetless_null_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_null_where_name.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_aggregate.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_fn_arity.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_fn_name.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_lhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_rhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_where_fn.sql"
+    },
+    {
+      "case": "arm_targetless_omitted_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_omitted_where_name.sql"
+    },
+    {
+      "case": "arm_targetless_unique_aggregate",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_aggregate.sql"
+    },
+    {
+      "case": "arm_targetless_unique_fn_arity",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_fn_arity.sql"
+    },
+    {
+      "case": "arm_targetless_unique_fn_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_fn_name.sql"
+    },
+    {
+      "case": "arm_targetless_unique_lhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_lhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_unique_rhs_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_rhs_name.sql"
+    },
+    {
+      "case": "arm_targetless_unique_where_fn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_where_fn.sql"
+    },
+    {
+      "case": "arm_targetless_unique_where_name",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/arm_targetless_unique_where_name.sql"
+    },
+    {
+      "case": "all_rowid_shadows",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/all_rowid_shadows.sql"
+    },
+    {
+      "case": "update_index_order_variants",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/edge/update_index_order_variants.sql"
+    },
+    {
+      "case": "literal-partial-target",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it4/logic-bound-partial-target.sql"
+    },
+    {
+      "case": "b4",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "v5/b4.sql"
+    },
+    {
+      "case": "cs-nn",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "v5/cs-nn.sql"
+    },
+    {
+      "case": "g8-target-terms-0",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-g8-terms-0.sql"
+    },
+    {
+      "case": "g8-target-terms-2",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-g8-terms-2.sql"
+    },
+    {
+      "case": "edge-later-values-overflow",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-later-values-overflow.sql"
+    },
+    {
+      "case": "edge-values-materialized-error",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-values-materialized-error.sql"
+    },
+    {
+      "case": "edge-later-values-overflow-plain",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-later-values-overflow-plain.sql"
+    },
+    {
+      "case": "edge-values-materialized-error-plain",
+      "file": "tests/sql/121_upsert_rows.sql",
+      "source": "it5/edge-values-materialized-error-plain.sql"
+    },
+    {
+      "case": "a1",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/a1.sql"
+    },
+    {
+      "case": "a2",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/a2.sql"
+    },
+    {
+      "case": "a3",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/a3.sql"
+    },
+    {
+      "case": "a4",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/a4.sql"
+    },
+    {
+      "case": "a5",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/a5.sql"
+    },
+    {
+      "case": "b1",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/b1.sql"
+    },
+    {
+      "case": "b2",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/b2.sql"
+    },
+    {
+      "case": "nn-p05-journal-func-values-upsert",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p05-journal-func-values-upsert.sql"
+    },
+    {
+      "case": "nn-p08-journal-func-set",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p08-journal-func-set.sql"
+    },
+    {
+      "case": "nn-p09-journal-nofunc-set",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p09-journal-nofunc-set.sql"
+    },
+    {
+      "case": "nn-p10-journal-func-unemitted",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p10-journal-func-unemitted.sql"
+    },
+    {
+      "case": "nn-p11-journal-func-emitted-null",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p11-journal-func-emitted-null.sql"
+    },
+    {
+      "case": "nn-p12-journal-inline-coalesce",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p12-journal-inline-coalesce.sql"
+    },
+    {
+      "case": "nn-p4x-journal-partial-full-function",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/nn-p4x-journal-partial-full-function.sql"
+    },
+    {
+      "case": "sr-p05-journal-func-values-upsert",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p05-journal-func-values-upsert.sql"
+    },
+    {
+      "case": "sr-p08-journal-func-set",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p08-journal-func-set.sql"
+    },
+    {
+      "case": "sr-p09-journal-nofunc-set",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p09-journal-nofunc-set.sql"
+    },
+    {
+      "case": "sr-p10-journal-func-unemitted",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p10-journal-func-unemitted.sql"
+    },
+    {
+      "case": "sr-p11-journal-func-emitted-null",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p11-journal-func-emitted-null.sql"
+    },
+    {
+      "case": "sr-p12-journal-inline-coalesce",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p12-journal-inline-coalesce.sql"
+    },
+    {
+      "case": "sr-p4x-journal-partial-full-function",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "v5/sr-p4x-journal-partial-full-function.sql"
+    },
+    {
+      "case": "g7-partial-where0",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/independent-uncovered-false-partial-outcome.sql"
+    },
+    {
+      "case": "g7-expr-partial-where0",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-unique_expression_partial_false-full.sql"
+    },
+    {
+      "case": "g7-text-pk",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-pk_text-mismatch.sql"
+    },
+    {
+      "case": "g7-int-pk",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-pk_int-mismatch.sql"
+    },
+    {
+      "case": "g7-ipk-desc",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-pk_integer_desc-mismatch.sql"
+    },
+    {
+      "case": "g7-oid-null",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-explicit_null_oid_index-full.sql"
+    },
+    {
+      "case": "g7-null-unique",
+      "file": "tests/sql/122_upsert_journal.sql",
+      "source": "it5/edge-agent-unique_null_keys-full.sql"
+    }
+  ],
+  "observation_policy": "Each case observes table storage classes, table/index reads, three counters and integrity; AUTOINCREMENT cases additionally observe sqlite_sequence. Gate tests assert unchanged state and transaction."
+}

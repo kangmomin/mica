@@ -1,0 +1,18 @@
+.mode box --wordwrap 0
+.mode
+.mode box --wordwrap 1
+.mode
+.mode box --wordwrap 256
+.mode
+.mode box --wordwrap 257
+.mode
+.mode box --wordwrap 512
+.mode
+.mode box --wordwrap 0x100
+.mode
+.mode box --wordwrap on
+.mode
+.mode box --wordwrap off
+.mode
+.mode box --wordwrap maybe
+.mode

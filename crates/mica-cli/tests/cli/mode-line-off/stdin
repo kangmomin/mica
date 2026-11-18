@@ -1,0 +1,14 @@
+.headers off
+.mode line
+SELECT NULL AS n, 0 AS i, 9223372036854775807 AS imax, -9223372036854775808 AS imin,
+1.2345678901234567 AS r, -0.0 AS nz, 1e300 AS big, 1e-300 AS small, 5e-324 AS subnormal,
+1e999 AS pinf, -1e999 AS ninf, 2.0 AS integral,
+'it''s,a' AS txt, char(9,10,13,10,1,127) AS controls, '한中😀é' AS unicode,
+char(65,0,66) AS nul, CAST(X'80ff' AS TEXT) AS invalid, '' AS empty, X'00ff41' AS blob, X'' AS emptyblob;
+.separator "::" "END"
+SELECT NULL AS a,'x,y' AS b;
+SELECT NULL AS n, 0 AS i, 9223372036854775807 AS imax, -9223372036854775808 AS imin,
+1.2345678901234567 AS r, -0.0 AS nz, 1e300 AS big, 1e-300 AS small, 5e-324 AS subnormal,
+1e999 AS pinf, -1e999 AS ninf, 2.0 AS integral,
+'it''s,a' AS txt, char(9,10,13,10,1,127) AS controls, '한中😀é' AS unicode,
+char(65,0,66) AS nul, CAST(X'80ff' AS TEXT) AS invalid, '' AS empty, X'00ff41' AS blob, X'' AS emptyblob;

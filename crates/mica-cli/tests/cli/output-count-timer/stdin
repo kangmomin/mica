@@ -1,0 +1,5 @@
+.output f
+.mode count
+.timer on
+SELECT 1 UNION ALL SELECT 2;
+.output stdout

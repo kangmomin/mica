@@ -1,0 +1,3 @@
+Error: malformed database schema (a) - duplicate column name: �
+Error: malformed database schema (a) - duplicate column name: �
+Parse error near line 3: malformed database schema (a) - duplicate column name: � (11)

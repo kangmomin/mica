@@ -1,0 +1,2 @@
+.read recurse.sql
+SELECT 2;

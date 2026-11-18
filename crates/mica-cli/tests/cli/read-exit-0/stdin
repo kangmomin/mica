@@ -1,0 +1,2 @@
+.read outer.sql
+SELECT 9;

@@ -264,6 +264,30 @@ impl<V: Vfs> Evaluator<'_, V> {
         scopes: &[Scope<'_>],
         allow_aggregate: bool,
     ) -> Result<()> {
+        self.validate_expr_context(expr, scopes, allow_aggregate, !self.resolution_only)
+    }
+
+    /// UPSERT targets are resolved but never emitted as scalar expressions
+    /// (sqlite3UpsertAnalyzeTarget, sqlite3.c:153489–153491).
+    pub(crate) fn validate_upsert_target(
+        &mut self,
+        expr: &Expr,
+        scopes: &[Scope<'_>],
+    ) -> Result<()> {
+        let previous = self.resolution_only;
+        self.resolution_only = true;
+        let result = self.validate_expr(expr, scopes, false);
+        self.resolution_only = previous;
+        result
+    }
+
+    fn validate_expr_context(
+        &mut self,
+        expr: &Expr,
+        scopes: &[Scope<'_>],
+        allow_aggregate: bool,
+        scalar: bool,
+    ) -> Result<()> {
         let frame = self.trigger.clone();
         let scopes = crate::trigger::with_scope(scopes, frame.as_deref());
         let scopes = scopes.as_ref();
@@ -325,7 +349,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 }
                 ExprKind::Subquery(q) => {
                     let relation = self.query(q, scopes, true)?;
-                    if relation.fields.len() != 1 {
+                    if scalar && relation.fields.len() != 1 {
                         return Err(error(format!(
                             "sub-select returns {} columns - expected 1",
                             relation.fields.len()
@@ -335,7 +359,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                 ExprKind::In { set, .. } => match set {
                     InSet::Select(q) => {
                         let r = self.query(q, scopes, true)?;
-                        if r.fields.len() != 1 {
+                        if scalar && r.fields.len() != 1 {
                             return Err(error(format!(
                                 "sub-select returns {} columns - expected 1",
                                 r.fields.len()
@@ -345,7 +369,7 @@ impl<V: Vfs> Evaluator<'_, V> {
                     InSet::Table(t) => {
                         let r = self.table_source(t, None, scopes, true)?;
                         let count = r.fields.iter().filter(|f| !f.rowid).count();
-                        if count != 1 {
+                        if scalar && count != 1 {
                             return Err(error(format!(
                                 "sub-select returns {count} columns - expected 1"
                             )));
@@ -353,13 +377,13 @@ impl<V: Vfs> Evaluator<'_, V> {
                     }
                     _ => {}
                 },
-                ExprKind::Collate { collation, .. } => {
+                ExprKind::Collate { collation, .. } if scalar => {
                     catalog::collation(&collation.value)?;
                 }
                 ExprKind::Raise { .. } if self.trigger.is_none() => {
                     return Err(error("RAISE() may only be used within a trigger-program"));
                 }
-                ExprKind::Row(_) => return Err(error("row value misused")),
+                ExprKind::Row(_) if scalar => return Err(error("row value misused")),
                 ExprKind::Binary {
                     op: BinaryOp::JsonExtract | BinaryOp::JsonExtractText,
                     ..
@@ -381,6 +405,17 @@ impl<V: Vfs> Evaluator<'_, V> {
         expr: &Expr,
         scopes: &[Scope<'_>],
     ) -> Result<Field> {
+        if self.resolution_only {
+            // SELECT projections still need source names for nested resolution,
+            // but their comparison collations are not emitted (153489–153491).
+            return match &expr.kind {
+                ExprKind::Identifier(_) | ExprKind::BooleanName { .. } => metadata(expr, scopes),
+                ExprKind::Parenthesized(e) | ExprKind::Collate { expr: e, .. } => {
+                    self.expression_metadata(e, scopes)
+                }
+                _ => Ok(Field::unnamed()),
+            };
+        }
         let frame = self.trigger.clone();
         let scopes = crate::trigger::with_scope(scopes, frame.as_deref());
         let scopes = scopes.as_ref();

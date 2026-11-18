@@ -1,0 +1,2 @@
+SELECT nope;
+SELECT 1;

@@ -1,0 +1,2 @@
+CREATE TEMP TABLE v(value); INSERT INTO temp.v VALUES(123);
+.dump --data-only v
